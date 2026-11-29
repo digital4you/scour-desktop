@@ -1,0 +1,19 @@
+[package]
+name = "scour-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "GPU-accelerated desktop security console for scour (built with GPUI)"
+
+[features]
+default = ["wayland"]
+wayland = ["gpui_platform/wayland"]
+x11 = ["gpui_platform/x11"]
+
+[dependencies]
+anyhow = "1.0"
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false, features = ["font-kit"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
