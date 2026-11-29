@@ -340,7 +340,8 @@ impl ScourApp {
         };
 
         div()
-            .w(px(230.))
+            .w(px(212.))
+            .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
@@ -348,7 +349,7 @@ impl ScourApp {
             .bg(rgb(BG_RAIL))
             .border_r_1()
             .border_color(rgb(BORDER_HAIRLINE))
-            .p(px(16.))
+            .p(px(14.))
             .child(
                 div()
                     .flex()
@@ -429,8 +430,8 @@ impl ScourApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .pt(px(12.))
+                    .gap(px(6.))
+                    .pt(px(10.))
                     .border_t_1()
                     .border_color(rgb(BORDER_HAIRLINE))
                     .child(
@@ -488,10 +489,11 @@ impl ScourApp {
     fn metric_tile(title: &str, value: String, accent: u32) -> impl IntoElement {
         div()
             .flex_1()
+            .min_w(px(120.))
             .flex()
             .flex_col()
             .gap(px(6.))
-            .p(px(16.))
+            .p(px(14.))
             .rounded(px(8.))
             .bg(rgb(BG_PANEL))
             .border_1()
@@ -575,17 +577,25 @@ impl ScourApp {
                 watched_list = watched_list.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(px(10.))
                         .px(px(12.))
                         .py(px(8.))
                         .rounded(px(6.))
                         .bg(rgb(BG_RAIL))
-                        .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(p.clone()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(p.clone()),
+                        )
                         .child(
                             div()
                                 .id(SharedString::from(format!("scan-watch-{idx}")))
+                                .flex_shrink_0()
                                 .px(px(10.))
                                 .py(px(4.))
                                 .rounded(px(4.))
@@ -617,43 +627,73 @@ impl ScourApp {
         } else {
             ACCENT_SAFE
         };
+        let hero_title = match snap.status.quarantine_count {
+            0 => "Real-time protection active".to_string(),
+            1 => "1 threat isolated in quarantine".to_string(),
+            n => format!("{n} threats isolated in quarantine"),
+        };
+        let worker_label = match snap.status.sandbox.as_str() {
+            "landlock" | "enforced" => "Sandbox: Landlock".to_string(),
+            "" | "off" | "none" => "Worker: isolated".to_string(),
+            other => format!("Sandbox: {other}"),
+        };
+        let db_label = if snap.status.db_version.is_empty() || snap.status.db_version == "0" {
+            let n_feeds = snap.config.feeds.len();
+            if n_feeds > 0 {
+                format!("Feeds: {n_feeds} active")
+            } else {
+                "Signatures: loaded".to_string()
+            }
+        } else {
+            format!("DB: v{}", snap.status.db_version)
+        };
         col = col.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .p(px(20.))
+                .gap(px(14.))
+                .p(px(18.))
                 .rounded(px(8.))
                 .bg(rgb(BG_PANEL))
                 .border_1()
                 .border_color(rgb(BORDER_HAIRLINE))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(5.))
                         .child(
                             div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(if snap.status.quarantine_count > 0 {
-                                    format!(
-                                        "{} threat(s) isolated in quarantine",
-                                        snap.status.quarantine_count
-                                    )
-                                } else {
-                                    "Real-time protection active".to_string()
-                                }),
+                                .flex()
+                                .items_start()
+                                .gap(px(9.))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .mt(px(7.))
+                                        .w(px(9.))
+                                        .h(px(9.))
+                                        .rounded(px(5.))
+                                        .bg(rgb(hero_accent)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(hero_title),
+                                ),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(TEXT_MUTED))
                                 .child(format!(
-                                    "Sandbox: {}   |   DB: {}   |   Uptime: {}",
-                                    snap.status.sandbox,
-                                    snap.status.db_version,
+                                    "{worker_label}  ·  {db_label}  ·  Uptime {}",
                                     format_uptime(snap.status.uptime_s)
                                 )),
                         ),
@@ -661,6 +701,7 @@ impl ScourApp {
                 .child(
                     div()
                         .id("btn-hero-action")
+                        .flex_shrink_0()
                         .px(px(14.))
                         .py(px(8.))
                         .rounded(px(6.))
@@ -727,6 +768,7 @@ impl ScourApp {
         col = col.child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap(px(12.))
                 .child(Self::metric_tile(
                     "Files scanned",
@@ -827,9 +869,10 @@ impl ScourApp {
 
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(16.))
+            .gap(px(12.))
             .p(px(16.))
             .rounded(px(8.))
             .bg(rgb(BG_PANEL))
@@ -837,9 +880,11 @@ impl ScourApp {
             .border_color(rgb(BORDER_HAIRLINE))
             .child(
                 div()
+                    .min_w(px(220.))
+                    .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(5.))
                     .child(
                         div()
                             .flex()
@@ -998,9 +1043,10 @@ impl ScourApp {
 
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12.))
+            .gap(px(10.))
             .px(px(14.))
             .py(px(10.))
             .rounded(px(6.))
@@ -1009,13 +1055,14 @@ impl ScourApp {
             .border_color(rgb(BORDER_HAIRLINE))
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(rgb(color)))
-                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(summary)),
+                    .child(div().flex_shrink_0().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(rgb(color)))
+                    .child(div().min_w_0().text_xs().text_color(rgb(TEXT_PRIMARY)).child(summary)),
             )
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(meta))
+            .child(div().flex_shrink_0().text_xs().text_color(rgb(TEXT_MUTED)).child(meta))
     }
 
     fn render_protection(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1033,9 +1080,10 @@ impl ScourApp {
             feed_cards = feed_cards.child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap(px(10.))
                     .px(px(14.))
                     .py(px(10.))
                     .rounded(px(6.))
@@ -1044,6 +1092,8 @@ impl ScourApp {
                     .border_color(rgb(BORDER_HAIRLINE))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
                             .flex_col()
                             .gap(px(2.))
@@ -1076,6 +1126,7 @@ impl ScourApp {
                     .child(
                         div()
                             .id(SharedString::from(format!("toggle-feed-{idx}")))
+                            .flex_shrink_0()
                             .px(px(10.))
                             .py(px(5.))
                             .rounded(px(5.))
@@ -1108,8 +1159,10 @@ impl ScourApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .p(px(16.))
                     .rounded(px(8.))
                     .bg(rgb(BG_PANEL))
@@ -1117,6 +1170,8 @@ impl ScourApp {
                     .border_color(rgb(BORDER_HAIRLINE))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
                             .flex_col()
                             .gap(px(3.))
@@ -1137,6 +1192,7 @@ impl ScourApp {
                     .child(
                         div()
                             .id("toggle-auto-q")
+                            .flex_shrink_0()
                             .px(px(12.))
                             .py(px(6.))
                             .rounded(px(6.))
@@ -1156,8 +1212,10 @@ impl ScourApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .p(px(16.))
                     .rounded(px(8.))
                     .bg(rgb(BG_PANEL))
@@ -1165,6 +1223,8 @@ impl ScourApp {
                     .border_color(rgb(BORDER_HAIRLINE))
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
                             .flex_col()
                             .gap(px(3.))
@@ -1185,6 +1245,7 @@ impl ScourApp {
                     .child(
                         div()
                             .id("toggle-strict")
+                            .flex_shrink_0()
                             .px(px(12.))
                             .py(px(6.))
                             .rounded(px(6.))
@@ -1214,8 +1275,10 @@ impl ScourApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .text_sm()
@@ -1226,6 +1289,7 @@ impl ScourApp {
                             .child(
                                 div()
                                     .id("btn-feeds-update-inline")
+                                    .flex_shrink_0()
                                     .px(px(10.))
                                     .py(px(5.))
                                     .rounded(px(5.))
@@ -1241,7 +1305,7 @@ impl ScourApp {
                                             |c| c.trigger_update(),
                                         );
                                     }))
-                                    .child("Update & compile now"),
+                                    .child("Update now"),
                             ),
                     )
                     .child(feed_cards),
@@ -1263,12 +1327,14 @@ impl Render for ScourApp {
         let mut main_col = div()
             .id("main-scroll")
             .flex_1()
+            .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .overflow_x_hidden()
             .flex()
             .flex_col()
-            .gap(px(18.))
-            .p(px(28.))
+            .gap(px(16.))
+            .p(px(22.))
             .bg(rgb(BG_CANVAS))
             .child(
                 div()
@@ -1384,7 +1450,18 @@ fn main() {
     let client = AgentClient::new(agent_url, api_key);
 
     gpui_platform::application().run(move |cx: &mut App| {
-        let win_bounds = Bounds::centered(None, size(px(1040.), px(700.)), cx);
+        let (target_w, target_h) = if let Some(display) = cx.primary_display() {
+            let db = display.bounds();
+            let max_w: f32 = db.size.width.into();
+            let max_h: f32 = db.size.height.into();
+            (
+                (max_w - 32.0).clamp(500.0, 1040.0),
+                (max_h - 64.0).clamp(440.0, 700.0),
+            )
+        } else {
+            (1040.0, 700.0)
+        };
+        let win_bounds = Bounds::centered(None, size(px(target_w), px(target_h)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(win_bounds)),
             titlebar: Some(TitlebarOptions {
