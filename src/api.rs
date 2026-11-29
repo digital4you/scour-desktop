@@ -63,6 +63,14 @@ pub struct AgentStatus {
     pub scanner_healthy: bool,
     pub sandbox: String,
     pub db_version: String,
+    #[serde(default)]
+    pub signatures: u64,
+    #[serde(default)]
+    pub rule_count: u64,
+    #[serde(default)]
+    pub hash_count: u64,
+    #[serde(default)]
+    pub db_bytes: u64,
     pub watching: Vec<String>,
     pub auto_quarantine: bool,
     pub policy_strict: bool,
@@ -155,6 +163,18 @@ impl Default for AgentSnapshot {
             active_scan: None,
         }
     }
+}
+
+pub fn format_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
 }
 
 pub fn format_bytes(n: u64) -> String {
@@ -382,6 +402,11 @@ impl AgentClient {
 
     pub fn patch_feeds(&self, feeds: &[String]) -> Result<()> {
         let body = serde_json::json!({ "feeds": feeds }).to_string();
+        self.patch_json("/agent/config", &body)
+    }
+
+    pub fn patch_watch_paths(&self, watch_paths: &[String]) -> Result<()> {
+        let body = serde_json::json!({ "watch_paths": watch_paths }).to_string();
         self.patch_json("/agent/config", &body)
     }
 }

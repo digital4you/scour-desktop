@@ -1,32 +1,49 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
 mod api;
+mod icons;
 
 use api::{
     ActiveScanProgress, AgentClient, AgentEvent, AgentSnapshot, FEED_CATALOG, QuarantineEntry,
-    format_bytes, format_relative_time, format_uptime,
+    format_bytes, format_count, format_relative_time, format_uptime,
 };
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FontWeight, IntoElement, ParentElement, PathPromptOptions,
-    Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString, Styled, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
+use icons::icon;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-// Slate Instrument Palette (restrained, high-contrast workstation security aesthetic)
-const BG_CANVAS: u32 = 0x14191F;
-const BG_RAIL: u32 = 0x10151A;
-const BG_PANEL: u32 = 0x1B222A;
-const BG_PANEL_HOVER: u32 = 0x222B35;
-const BG_DROP: u32 = 0x1A2A2D;
-const BORDER_HAIRLINE: u32 = 0x2A3440;
-const TEXT_PRIMARY: u32 = 0xE6EDF3;
-const TEXT_MUTED: u32 = 0x8B99A8;
-const ACCENT_SAFE: u32 = 0x2EA89C;
-const ACCENT_ALERT: u32 = 0xE05A47;
-const ACCENT_WARN: u32 = 0xD49B38;
+// Obsidian Instrument Palette — restrained, high-contrast workstation security console
+const BG_RAIL: u32 = 0x0A0E14;
+const BG_CANVAS: u32 = 0x0F141B;
+const BG_SURFACE: u32 = 0x141B24;
+const BG_RAISED: u32 = 0x1C2531;
+const BG_HOVER: u32 = 0x222D3C;
+
+const BG_SAFE_TINT: u32 = 0x0E2223;
+const BORDER_SAFE: u32 = 0x1D4A46;
+const BG_ALERT_TINT: u32 = 0x261416;
+const BORDER_ALERT: u32 = 0x5C2926;
+const BG_WARN_TINT: u32 = 0x261F12;
+const BORDER_WARN: u32 = 0x59441D;
+
+const BORDER_SUBTLE: u32 = 0x1E2734;
+const BORDER_STRONG: u32 = 0x2E3B4D;
+
+const TEXT_PRIMARY: u32 = 0xECF2F8;
+const TEXT_SECONDARY: u32 = 0xA6B5C6;
+const TEXT_MUTED: u32 = 0x738498;
+
+const ACCENT_SAFE: u32 = 0x2EC4B6;
+const ACCENT_SAFE_HOVER: u32 = 0x3BD4C6;
+const ACCENT_ALERT: u32 = 0xEC5F4F;
+const ACCENT_ALERT_HOVER: u32 = 0xF57162;
+const ACCENT_WARN: u32 = 0xE2A63B;
+const INK_ON_SAFE: u32 = 0x071314;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -46,6 +63,14 @@ impl Tab {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityFilter {
+    All,
+    Threats,
+    Scans,
+    Updates,
 }
 
 struct SharedState {
@@ -68,9 +93,9 @@ impl SharedState {
             .lock()
             .ok()
             .and_then(|g| g.active_scan.clone());
-        let snap = client.fetch_snapshot(prev_scan);
+        let next = client.fetch_snapshot(prev_scan);
         if let Ok(mut g) = self.snapshot.lock() {
-            *g = snap;
+            *g = next;
         }
         self.dirty.store(true, Ordering::Release);
     }
@@ -80,78 +105,110 @@ struct ScourApp {
     client: AgentClient,
     shared: Arc<SharedState>,
     tab: Tab,
+    activity_filter: ActivityFilter,
+    pending_delete: Option<String>,
+    focus_handle: FocusHandle,
+}
+
+impl Focusable for ScourApp {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl ScourApp {
     fn new(client: AgentClient, initial_tab: Tab, cx: &mut Context<Self>) -> Self {
-        let initial = client.fetch_snapshot(None);
         let shared = Arc::new(SharedState {
-            snapshot: Mutex::new(initial),
+            snapshot: Mutex::new(AgentSnapshot::default()),
             banner: Mutex::new(None),
             dirty: AtomicBool::new(false),
         });
 
-        // Background thread 1: real-time SSE subscriber for instant (<10ms) updates
+        // Initial snapshot off the UI thread
+        {
+            let init_client = client.clone();
+            let init_shared = shared.clone();
+            std::thread::spawn(move || init_shared.refresh(&init_client));
+        }
+
+        // Background SSE listener for instant detections, progress, and updates
         {
             let sse_client = client.clone();
             let sse_shared = shared.clone();
             std::thread::spawn(move || loop {
-                let res = sse_client.stream_events_once(|ev| {
-                    match ev.kind.as_str() {
-                        "scan_progress" => {
-                            if let Ok(mut g) = sse_shared.snapshot.lock() {
-                                g.active_scan = Some(ActiveScanProgress {
-                                    job_id: ev.job_id.clone().unwrap_or_default(),
-                                    scanned: ev.scanned.unwrap_or(0),
-                                    found: ev.found.unwrap_or(0),
-                                    current: ev.current.clone().unwrap_or_default(),
-                                });
-                            }
-                            sse_shared.dirty.store(true, Ordering::Release);
+                let res = sse_client.stream_events_once(|ev| match ev.kind.as_str() {
+                    "scan_progress" => {
+                        if let Ok(mut g) = sse_shared.snapshot.lock() {
+                            g.active_scan = Some(ActiveScanProgress {
+                                job_id: ev.job_id.clone().unwrap_or_default(),
+                                scanned: ev.scanned.unwrap_or(0),
+                                found: ev.found.unwrap_or(0),
+                                current: ev.current.clone().unwrap_or_default(),
+                            });
                         }
-                        "scan_complete" => {
-                            if let Ok(mut g) = sse_shared.snapshot.lock() {
-                                g.active_scan = None;
-                            }
-                            let msg = format!(
-                                "Scan finished: {} files scanned, {} found",
-                                ev.scanned.unwrap_or(0),
-                                ev.found.unwrap_or(0)
+                        sse_shared.dirty.store(true, Ordering::Release);
+                    }
+                    "scan_complete" => {
+                        if let Ok(mut g) = sse_shared.snapshot.lock() {
+                            g.active_scan = None;
+                        }
+                        let found = ev.found.unwrap_or(0);
+                        let scanned = ev.scanned.unwrap_or(0);
+                        let msg = if found == 0 {
+                            format!(
+                                "Scan finished — {} files clean",
+                                format_count(scanned)
+                            )
+                        } else {
+                            format!(
+                                "Scan finished — {} scanned, {} threat{} found",
+                                format_count(scanned),
+                                found,
+                                if found == 1 { "" } else { "s" }
+                            )
+                        };
+                        sse_shared.set_banner(found == 0, msg);
+                        sse_shared.refresh(&sse_client);
+                    }
+                    "detection" => {
+                        let label = if ev.matches.is_empty() {
+                            "threat".to_string()
+                        } else {
+                            ev.matches.join(", ")
+                        };
+                        let action = if ev.quarantine_id.is_some() {
+                            "Quarantined"
+                        } else {
+                            "Detected"
+                        };
+                        sse_shared.set_banner(
+                            false,
+                            format!(
+                                "{action} {label} in {}",
+                                ev.path.as_deref().unwrap_or("file")
+                            ),
+                        );
+                        sse_shared.refresh(&sse_client);
+                    }
+                    "update_complete" => {
+                        if ev.ok.unwrap_or(false) {
+                            sse_shared.set_banner(
+                                true,
+                                "Signature feeds updated and reloaded".into(),
                             );
-                            sse_shared.set_banner(ev.found.unwrap_or(0) == 0, msg);
-                            sse_shared.refresh(&sse_client);
-                        }
-                        "detection" => {
-                            let label = if ev.matches.is_empty() {
-                                "threat".to_string()
-                            } else {
-                                ev.matches.join(", ")
-                            };
-                            let action = if ev.quarantine_id.is_some() {
-                                "Quarantined"
-                            } else {
-                                "Detected"
-                            };
+                        } else {
                             sse_shared.set_banner(
                                 false,
-                                format!("{action} {label} in {}", ev.path.as_deref().unwrap_or("file")),
+                                format!(
+                                    "Feed update failed: {}",
+                                    ev.error.as_deref().unwrap_or("error")
+                                ),
                             );
-                            sse_shared.refresh(&sse_client);
                         }
-                        "update_complete" => {
-                            if ev.ok.unwrap_or(false) {
-                                sse_shared.set_banner(true, "Signature feeds updated and reloaded".into());
-                            } else {
-                                sse_shared.set_banner(
-                                    false,
-                                    format!("Feed update failed: {}", ev.error.as_deref().unwrap_or("error")),
-                                );
-                            }
-                            sse_shared.refresh(&sse_client);
-                        }
-                        _ => {
-                            sse_shared.refresh(&sse_client);
-                        }
+                        sse_shared.refresh(&sse_client);
+                    }
+                    _ => {
+                        sse_shared.refresh(&sse_client);
                     }
                 });
                 if res.is_err() {
@@ -160,7 +217,7 @@ impl ScourApp {
             });
         }
 
-        // Background thread 2: gentle 4s status sync (updates uptime & catches restarts)
+        // Gentle 4s sync for uptime and agent reconnects
         {
             let poll_client = client.clone();
             let poll_shared = shared.clone();
@@ -170,13 +227,14 @@ impl ScourApp {
             });
         }
 
-        // Foreground UI notifier: wakes GPUI smoothly whenever SSE or poll marks state dirty
+        // Foreground UI notifier
         let ui_shared = shared.clone();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
             if ui_shared.dirty.swap(false, Ordering::AcqRel) {
-                let ok = this.update(cx, |_, cx| cx.notify()).is_ok();
-                if !ok {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
             }
@@ -187,6 +245,9 @@ impl ScourApp {
             client,
             shared,
             tab: initial_tab,
+            activity_filter: ActivityFilter::All,
+            pending_delete: None,
+            focus_handle: cx.focus_handle(),
         }
     }
 
@@ -209,14 +270,14 @@ impl ScourApp {
         cx.notify();
     }
 
-    fn spawn_bg_action<F>(&self, ok_msg: String, f: F)
+    fn spawn_bg_action<F>(&self, ok_msg: String, op: F)
     where
         F: FnOnce(&AgentClient) -> anyhow::Result<()> + Send + 'static,
     {
         let client = self.client.clone();
         let shared = self.shared.clone();
         std::thread::spawn(move || {
-            match f(&client) {
+            match op(&client) {
                 Ok(()) => shared.set_banner(true, ok_msg),
                 Err(e) => shared.set_banner(false, format!("{e:#}")),
             }
@@ -229,7 +290,7 @@ impl ScourApp {
             files: true,
             directories: true,
             multiple: true,
-            prompt: Some("Select files or folders to scan".into()),
+            prompt: Some("Select files or folders to scan with scour".into()),
         });
         let client = self.client.clone();
         let shared = self.shared.clone();
@@ -239,11 +300,15 @@ impl ScourApp {
             {
                 let count = paths.len();
                 let first = paths[0].to_string_lossy().into_owned();
+                let list: Vec<String> = paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
                 std::thread::spawn(move || {
-                    for p in &paths {
-                        let s = p.to_string_lossy().into_owned();
-                        if let Err(e) = client.trigger_scan_path(&s, false) {
-                            shared.set_banner(false, format!("Scan failed for {s}: {e:#}"));
+                    for p in &list {
+                        if let Err(e) = client.trigger_scan_path(p, false) {
+                            shared.set_banner(false, format!("Scan failed: {e:#}"));
+                            shared.refresh(&client);
                             return;
                         }
                     }
@@ -253,6 +318,51 @@ impl ScourApp {
                         format!("Scanning {count} selected paths")
                     };
                     shared.set_banner(true, msg);
+                    shared.refresh(&client);
+                });
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
+    fn open_watch_folder_picker(&mut self, current_paths: Vec<String>, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add folder to real-time protection".into()),
+        });
+        let client = self.client.clone();
+        let shared = self.shared.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && !paths.is_empty()
+            {
+                let mut next = current_paths;
+                let mut added = 0usize;
+                for p in paths {
+                    let s = p.to_string_lossy().into_owned();
+                    if !next.iter().any(|existing| existing == &s) {
+                        next.push(s);
+                        added += 1;
+                    }
+                }
+                if added == 0 {
+                    return;
+                }
+                std::thread::spawn(move || {
+                    match client.patch_watch_paths(&next) {
+                        Ok(()) => shared.set_banner(
+                            true,
+                            format!(
+                                "Added {} folder{} to real-time watch",
+                                added,
+                                if added == 1 { "" } else { "s" }
+                            ),
+                        ),
+                        Err(e) => shared.set_banner(false, format!("Could not add folder: {e:#}")),
+                    }
                     shared.refresh(&client);
                 });
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -284,52 +394,161 @@ impl ScourApp {
         cx.notify();
     }
 
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.modifiers.control
+            || ev.keystroke.modifiers.alt
+            || ev.keystroke.modifiers.platform
+        {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "1" => {
+                self.tab = Tab::Overview;
+                self.pending_delete = None;
+                cx.notify();
+            }
+            "2" => {
+                self.tab = Tab::Quarantine;
+                cx.notify();
+            }
+            "3" => {
+                self.tab = Tab::Activity;
+                self.pending_delete = None;
+                cx.notify();
+            }
+            "4" => {
+                self.tab = Tab::Protection;
+                self.pending_delete = None;
+                cx.notify();
+            }
+            "r" => {
+                let client = self.client.clone();
+                let shared = self.shared.clone();
+                std::thread::spawn(move || shared.refresh(&client));
+            }
+            "escape" => {
+                if self.pending_delete.is_some() {
+                    self.pending_delete = None;
+                    cx.notify();
+                } else if self.banner().is_some() {
+                    self.dismiss_banner(cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pill toggle switch (`36x20px` track + `14x14px` sliding thumb).
+    fn toggle_switch(id: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+        let track_bg = if on { ACCENT_SAFE } else { BG_RAISED };
+        let track_border = if on { ACCENT_SAFE } else { BORDER_STRONG };
+        let thumb_bg = if on { INK_ON_SAFE } else { TEXT_SECONDARY };
+        let track = div()
+            .id(id.into())
+            .flex_shrink_0()
+            .w(px(36.))
+            .h(px(20.))
+            .px(px(3.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .bg(rgb(track_bg))
+            .border_1()
+            .border_color(rgb(track_border));
+
+        let track = if on {
+            track.justify_end()
+        } else {
+            track.justify_start()
+        };
+
+        track.child(
+            div()
+                .w(px(12.))
+                .h(px(12.))
+                .rounded(px(6.))
+                .bg(rgb(thumb_bg)),
+        )
+    }
+
     fn nav_button(
         &self,
         id: &'static str,
+        svg_data: &'static [u8],
         label: &str,
+        shortcut: &'static str,
         badge: Option<usize>,
         tab: Tab,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
+        let icon_color = if active { TEXT_PRIMARY } else { TEXT_MUTED };
+        let text_color = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
+
         let mut row = div()
             .id(id)
             .flex()
             .items_center()
             .justify_between()
-            .px(px(12.))
-            .py(px(8.))
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(7.))
             .rounded(px(6.))
             .cursor_pointer()
-            .bg(rgb(if active { BG_PANEL_HOVER } else { BG_RAIL }))
-            .text_color(rgb(if active { TEXT_PRIMARY } else { TEXT_MUTED }))
-            .hover(|s| s.bg(rgb(BG_PANEL)).text_color(rgb(TEXT_PRIMARY)))
+            .bg(rgb(if active { BG_RAISED } else { BG_RAIL }))
+            .text_color(rgb(text_color))
+            .hover(|s| s.bg(rgb(BG_SURFACE)).text_color(rgb(TEXT_PRIMARY)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
+                this.pending_delete = None;
                 cx.notify();
             }))
-            .child(div().text_sm().child(label.to_string()));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(9.))
+                    .child(icon(svg_data, 15., icon_color))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .child(label.to_string()),
+                    ),
+            );
 
         if let Some(n) = badge
             && n > 0
         {
             row = row.child(
                 div()
-                    .px(px(7.))
+                    .px(px(6.))
                     .py(px(1.))
-                    .rounded(px(10.))
+                    .rounded(px(9.))
                     .bg(rgb(ACCENT_ALERT))
                     .text_color(rgb(0xFFFFFF))
                     .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
                     .child(n.to_string()),
+            );
+        } else {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(if active { TEXT_MUTED } else { 0x3D4B5C }))
+                    .child(shortcut),
             );
         }
         row
     }
 
     fn render_sidebar(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
-        let (dot_color, conn_text) = if !snap.connected {
+        let (status_color, status_text) = if !snap.connected {
             (ACCENT_WARN, "Agent offline")
         } else if snap.status.quarantine_count > 0 {
             (ACCENT_ALERT, "Attention needed")
@@ -339,8 +558,16 @@ impl ScourApp {
             (ACCENT_WARN, "Worker offline")
         };
 
+        let env_badge = if snap.status.sandbox.starts_with("landlock") {
+            "Landlock"
+        } else if snap.connected {
+            "Isolated"
+        } else {
+            "Offline"
+        };
+
         div()
-            .w(px(212.))
+            .w(px(216.))
             .flex_shrink_0()
             .h_full()
             .flex()
@@ -348,18 +575,21 @@ impl ScourApp {
             .justify_between()
             .bg(rgb(BG_RAIL))
             .border_r_1()
-            .border_color(rgb(BORDER_HAIRLINE))
-            .p(px(14.))
+            .border_color(rgb(BORDER_SUBTLE))
+            .px(px(12.))
+            .py(px(12.))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(20.))
+                    .gap(px(18.))
                     .child(
+                        // Brand header + live status
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.))
+                            .gap(px(10.))
+                            .px(px(4.))
                             .child(
                                 div()
                                     .flex()
@@ -367,10 +597,33 @@ impl ScourApp {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child("scour"),
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(9.))
+                                            .child(
+                                                div()
+                                                    .w(px(26.))
+                                                    .h(px(26.))
+                                                    .rounded(px(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .bg(rgb(BG_SAFE_TINT))
+                                                    .border_1()
+                                                    .border_color(rgb(BORDER_SAFE))
+                                                    .child(icon(
+                                                        icons::SHIELD_CHECK,
+                                                        15.,
+                                                        ACCENT_SAFE,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .child("scour"),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -387,19 +640,19 @@ impl ScourApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(7.))
                                     .child(
                                         div()
-                                            .w(px(8.))
-                                            .h(px(8.))
+                                            .w(px(7.))
+                                            .h(px(7.))
                                             .rounded(px(4.))
-                                            .bg(rgb(dot_color)),
+                                            .bg(rgb(status_color)),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(conn_text),
+                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .child(status_text),
                                     ),
                             ),
                     )
@@ -407,19 +660,39 @@ impl ScourApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
-                            .child(self.nav_button("nav-overview", "Overview", None, Tab::Overview, cx))
+                            .gap(px(2.))
+                            .child(self.nav_button(
+                                "nav-overview",
+                                icons::SHIELD_CHECK,
+                                "Overview",
+                                "1",
+                                None,
+                                Tab::Overview,
+                                cx,
+                            ))
                             .child(self.nav_button(
                                 "nav-quarantine",
+                                icons::VAULT,
                                 "Quarantine",
+                                "2",
                                 Some(snap.quarantine.len()),
                                 Tab::Quarantine,
                                 cx,
                             ))
-                            .child(self.nav_button("nav-activity", "Activity", None, Tab::Activity, cx))
+                            .child(self.nav_button(
+                                "nav-activity",
+                                icons::ACTIVITY,
+                                "Activity",
+                                "3",
+                                None,
+                                Tab::Activity,
+                                cx,
+                            ))
                             .child(self.nav_button(
                                 "nav-protection",
-                                "Protection & feeds",
+                                icons::SLIDERS,
+                                "Protection",
+                                "4",
                                 None,
                                 Tab::Protection,
                                 cx,
@@ -427,50 +700,59 @@ impl ScourApp {
                     ),
             )
             .child(
+                // Bottom actions + quiet connection footer
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
                     .pt(px(10.))
                     .border_t_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
+                    .border_color(rgb(BORDER_SUBTLE))
                     .child(
                         div()
                             .id("btn-pick-scan")
                             .flex()
+                            .items_center()
                             .justify_center()
-                            .px(px(12.))
+                            .gap(px(7.))
+                            .px(px(10.))
                             .py(px(8.))
                             .rounded(px(6.))
                             .cursor_pointer()
                             .bg(rgb(ACCENT_SAFE))
+                            .hover(|s| s.bg(rgb(ACCENT_SAFE_HOVER)))
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0x0B1214))
+                            .text_color(rgb(INK_ON_SAFE))
                             .on_click(cx.listener(|this, _, _, cx| this.open_scan_picker(cx)))
-                            .child("Scan file or folder..."),
+                            .child(icon(icons::SCAN, 14., INK_ON_SAFE))
+                            .child("Scan files..."),
                     )
                     .child(
                         div()
                             .id("btn-update-feeds")
                             .flex()
+                            .items_center()
                             .justify_center()
-                            .px(px(12.))
-                            .py(px(8.))
+                            .gap(px(7.))
+                            .px(px(10.))
+                            .py(px(7.))
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .bg(rgb(BG_PANEL))
+                            .bg(rgb(BG_SURFACE))
                             .border_1()
-                            .border_color(rgb(BORDER_HAIRLINE))
-                            .text_sm()
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .hover(|s| s.bg(rgb(BG_RAISED)).border_color(rgb(BORDER_STRONG)))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(TEXT_PRIMARY))
-                            .hover(|s| s.bg(rgb(BG_PANEL_HOVER)))
                             .on_click(cx.listener(|this, _, _, _| {
                                 this.spawn_bg_action(
                                     "Started multi-feed signature update".into(),
                                     |c| c.trigger_update(),
                                 );
                             }))
+                            .child(icon(icons::REFRESH, 13., TEXT_SECONDARY))
                             .child(if snap.status.updating {
                                 "Updating feeds..."
                             } else {
@@ -479,26 +761,57 @@ impl ScourApp {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(self.client.base_url().to_string()),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(4.))
+                            .px(px(2.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(
+                                        self.client
+                                            .base_url()
+                                            .trim_start_matches("http://")
+                                            .trim_start_matches("https://")
+                                            .to_string(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(4.))
+                                    .bg(rgb(BG_SURFACE))
+                                    .text_xs()
+                                    .text_color(rgb(if snap.status.sandbox.starts_with("landlock") {
+                                        ACCENT_SAFE
+                                    } else {
+                                        TEXT_MUTED
+                                    }))
+                                    .child(env_badge),
+                            ),
                     ),
             )
     }
 
-    fn metric_tile(title: &str, value: String, accent: u32) -> impl IntoElement {
+    fn telemetry_cell(label: &str, value: String, accent: u32) -> impl IntoElement {
         div()
             .flex_1()
-            .min_w(px(120.))
+            .min_w(px(115.))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .p(px(14.))
-            .rounded(px(8.))
-            .bg(rgb(BG_PANEL))
-            .border_1()
-            .border_color(rgb(BORDER_HAIRLINE))
-            .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(title.to_string()))
+            .gap(px(4.))
+            .px(px(14.))
+            .py(px(12.))
+            .bg(rgb(BG_SURFACE))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(label.to_string()),
+            )
             .child(
                 div()
                     .text_xl()
@@ -514,139 +827,115 @@ impl ScourApp {
                 .flex()
                 .flex_col()
                 .gap(px(14.))
-                .p(px(24.))
+                .p(px(20.))
                 .rounded(px(8.))
-                .bg(rgb(BG_PANEL))
+                .bg(rgb(BG_WARN_TINT))
                 .border_1()
-                .border_color(rgb(BORDER_HAIRLINE))
+                .border_color(rgb(BORDER_WARN))
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_PRIMARY))
-                        .child("scour agent is not reachable"),
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon(icons::SHIELD_ALERT, 18., ACCENT_WARN))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child("scour agent is not reachable"),
+                        ),
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_xs()
+                        .text_color(rgb(TEXT_SECONDARY))
                         .child(snap.error.clone().unwrap_or_default()),
                 )
                 .child(
                     div()
-                        .p(px(12.))
+                        .px(px(12.))
+                        .py(px(10.))
                         .rounded(px(6.))
                         .bg(rgb(BG_RAIL))
+                        .border_1()
+                        .border_color(rgb(BORDER_SUBTLE))
                         .text_xs()
                         .text_color(rgb(ACCENT_SAFE))
-                        .child("scour agent --db ./sigs.scdb --watch ~/Downloads --listen 127.0.0.1:8081"),
+                        .child(
+                            "scour agent --db ./sigs.scdb --watch ~/Downloads --listen 127.0.0.1:8081",
+                        ),
                 )
                 .child(
                     div()
                         .id("btn-retry")
-                        .w(px(120.))
+                        .w(px(124.))
                         .flex()
+                        .items_center()
                         .justify_center()
+                        .gap(px(6.))
                         .px(px(12.))
-                        .py(px(8.))
+                        .py(px(7.))
                         .rounded(px(6.))
                         .cursor_pointer()
                         .bg(rgb(ACCENT_SAFE))
-                        .text_color(rgb(0x0B1214))
-                        .text_sm()
+                        .hover(|s| s.bg(rgb(ACCENT_SAFE_HOVER)))
+                        .text_color(rgb(INK_ON_SAFE))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(|this, _, _, _| {
                             let client = this.client.clone();
                             let shared = this.shared.clone();
                             std::thread::spawn(move || shared.refresh(&client));
                         }))
+                        .child(icon(icons::REFRESH, 13., INK_ON_SAFE))
                         .child("Reconnect"),
                 );
         }
 
-        let mut watched_list = div().flex().flex_col().gap(px(8.));
-        if snap.status.watching.is_empty() {
-            watched_list = watched_list.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("No watched directories configured. Start scour agent with --watch DIR."),
-            );
+        let has_q = snap.status.quarantine_count > 0;
+        let (posture_bg, posture_border, posture_accent, posture_icon) = if has_q {
+            (BG_ALERT_TINT, BORDER_ALERT, ACCENT_ALERT, icons::SHIELD_ALERT)
         } else {
-            for (idx, p) in snap.status.watching.iter().enumerate() {
-                let p_scan = p.clone();
-                watched_list = watched_list.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(6.))
-                        .bg(rgb(BG_RAIL))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .child(p.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("scan-watch-{idx}")))
-                                .flex_shrink_0()
-                                .px(px(10.))
-                                .py(px(4.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .bg(rgb(BG_PANEL))
-                                .border_1()
-                                .border_color(rgb(BORDER_HAIRLINE))
-                                .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
-                                .hover(|s| s.bg(rgb(BG_PANEL_HOVER)))
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    let target = p_scan.clone();
-                                    this.spawn_bg_action(
-                                        format!("Started scan of {target}"),
-                                        move |c| c.trigger_scan_path(&target, false),
-                                    );
-                                }))
-                                .child("Scan now"),
-                        ),
-                );
-            }
-        }
-
-        let mut col = div().flex().flex_col().gap(px(16.));
-
-        // Active status hero panel
-        let hero_accent = if snap.status.quarantine_count > 0 {
-            ACCENT_ALERT
-        } else {
-            ACCENT_SAFE
+            (BG_SAFE_TINT, BORDER_SAFE, ACCENT_SAFE, icons::SHIELD_CHECK)
         };
-        let hero_title = match snap.status.quarantine_count {
+
+        let posture_title = match snap.status.quarantine_count {
             0 => "Real-time protection active".to_string(),
             1 => "1 threat isolated in quarantine".to_string(),
             n => format!("{n} threats isolated in quarantine"),
         };
-        let worker_label = match snap.status.sandbox.as_str() {
-            "landlock" | "enforced" => "Sandbox: Landlock".to_string(),
-            "" | "off" | "none" => "Worker: isolated".to_string(),
-            other => format!("Sandbox: {other}"),
-        };
-        let db_label = if snap.status.db_version.is_empty() || snap.status.db_version == "0" {
-            let n_feeds = snap.config.feeds.len();
-            if n_feeds > 0 {
-                format!("Feeds: {n_feeds} active")
-            } else {
-                "Signatures: loaded".to_string()
-            }
+
+        let sandbox_part = if snap.status.sandbox.starts_with("landlock") {
+            "Landlock sandbox".to_string()
+        } else if snap.status.sandbox == "off" || snap.status.sandbox.is_empty() {
+            "Isolated worker".to_string()
         } else {
-            format!("DB: v{}", snap.status.db_version)
+            snap.status.sandbox.clone()
         };
+
+        let sig_part = if snap.status.signatures > 0 {
+            if snap.status.rule_count > 0 && snap.status.hash_count > 0 {
+                format!(
+                    "{} signatures ({} rules · {} hashes)",
+                    format_count(snap.status.signatures),
+                    format_count(snap.status.rule_count),
+                    format_count(snap.status.hash_count)
+                )
+            } else {
+                format!("{} signatures", format_count(snap.status.signatures))
+            }
+        } else if !snap.status.db_version.is_empty() && snap.status.db_version != "0" {
+            format!("DB v{}", snap.status.db_version)
+        } else if !snap.config.feeds.is_empty() {
+            format!("{} feeds active", snap.config.feeds.len())
+        } else {
+            "Database loaded".to_string()
+        };
+
+        let mut col = div().flex().flex_col().gap(px(18.));
+
+        // 1. Quiet, authoritative Posture Strip
         col = col.child(
             div()
                 .flex()
@@ -654,78 +943,78 @@ impl ScourApp {
                 .items_center()
                 .justify_between()
                 .gap(px(14.))
-                .p(px(18.))
+                .px(px(18.))
+                .py(px(16.))
                 .rounded(px(8.))
-                .bg(rgb(BG_PANEL))
+                .bg(rgb(posture_bg))
                 .border_1()
-                .border_color(rgb(BORDER_HAIRLINE))
+                .border_color(rgb(posture_border))
                 .child(
                     div()
-                        .min_w_0()
+                        .min_w(px(230.))
+                        .flex_1()
                         .flex()
-                        .flex_col()
-                        .gap(px(5.))
+                        .items_start()
+                        .gap(px(12.))
                         .child(
                             div()
-                                .flex()
-                                .items_start()
-                                .gap(px(9.))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .mt(px(7.))
-                                        .w(px(9.))
-                                        .h(px(9.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(hero_accent)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_lg()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(hero_title),
-                                ),
+                                .flex_shrink_0()
+                                .mt(px(2.))
+                                .child(icon(posture_icon, 20., posture_accent)),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(format!(
-                                    "{worker_label}  ·  {db_label}  ·  Uptime {}",
-                                    format_uptime(snap.status.uptime_s)
-                                )),
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(posture_title),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .child(format!(
+                                            "{sig_part}  ·  {sandbox_part}  ·  Uptime {}",
+                                            format_uptime(snap.status.uptime_s)
+                                        )),
+                                ),
                         ),
                 )
                 .child(
                     div()
                         .id("btn-hero-action")
                         .flex_shrink_0()
-                        .px(px(14.))
-                        .py(px(8.))
+                        .px(px(13.))
+                        .py(px(7.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .bg(rgb(hero_accent))
-                        .text_color(rgb(if snap.status.quarantine_count > 0 {
-                            0xFFFFFF
-                        } else {
-                            0x0B1214
-                        }))
-                        .text_sm()
+                        .bg(rgb(posture_accent))
+                        .hover(|s| {
+                            s.bg(rgb(if has_q {
+                                ACCENT_ALERT_HOVER
+                            } else {
+                                ACCENT_SAFE_HOVER
+                            }))
+                        })
+                        .text_color(rgb(if has_q { 0xFFFFFF } else { INK_ON_SAFE }))
+                        .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .on_click(cx.listener({
-                            let has_q = snap.status.quarantine_count > 0;
-                            move |this, _, _, cx| {
-                                if has_q {
-                                    this.tab = Tab::Quarantine;
-                                    cx.notify();
-                                } else {
-                                    this.open_scan_picker(cx);
-                                }
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if has_q {
+                                this.tab = Tab::Quarantine;
+                                cx.notify();
+                            } else {
+                                this.open_scan_picker(cx);
                             }
                         }))
-                        .child(if snap.status.quarantine_count > 0 {
+                        .child(if has_q {
                             "Review quarantine"
                         } else {
                             "Scan file or folder"
@@ -733,58 +1022,78 @@ impl ScourApp {
                 ),
         );
 
-        // Live scan progress bar (shown whenever an async scan is running)
+        // Live async scan progress bar (if active)
         if let Some(prog) = &snap.active_scan {
             col = col.child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .p(px(14.))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(12.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_DROP))
+                    .bg(rgb(BG_SAFE_TINT))
                     .border_1()
-                    .border_color(rgb(ACCENT_SAFE))
+                    .border_color(rgb(BORDER_SAFE))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(ACCENT_SAFE))
-                            .child(format!(
-                                "Scanning in progress: {} files checked, {} found",
-                                prog.scanned, prog.found
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child(prog.current.clone()),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(ACCENT_SAFE))
+                                    .child(format!(
+                                        "Scanning — {} files checked, {} found",
+                                        format_count(prog.scanned),
+                                        prog.found
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(prog.current.clone()),
+                            ),
                     ),
             );
         }
 
-        // Key metrics row
+        // 2. Unified hairline-divided Telemetry Strip (no chunky duplicate cards)
+        let sig_metric = if snap.status.signatures > 0 {
+            format_count(snap.status.signatures)
+        } else {
+            format!("{} feeds", snap.config.feeds.len())
+        };
         col = col.child(
             div()
                 .flex()
                 .flex_wrap()
-                .gap(px(12.))
-                .child(Self::metric_tile(
+                .gap(px(1.))
+                .overflow_hidden()
+                .rounded(px(8.))
+                .bg(rgb(BORDER_SUBTLE))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .child(Self::telemetry_cell(
                     "Files scanned",
-                    snap.status.files_scanned.to_string(),
+                    format_count(snap.status.files_scanned),
                     TEXT_PRIMARY,
                 ))
-                .child(Self::metric_tile(
+                .child(Self::telemetry_cell(
                     "Threats detected",
-                    snap.status.threats_detected.to_string(),
+                    format_count(snap.status.threats_detected),
                     if snap.status.threats_detected > 0 {
                         ACCENT_ALERT
                     } else {
                         ACCENT_SAFE
                     },
                 ))
-                .child(Self::metric_tile(
+                .child(Self::telemetry_cell(
                     "Quarantined",
                     snap.status.quarantine_count.to_string(),
                     if snap.status.quarantine_count > 0 {
@@ -792,65 +1101,314 @@ impl ScourApp {
                     } else {
                         TEXT_PRIMARY
                     },
+                ))
+                .child(Self::telemetry_cell(
+                    "Signatures",
+                    sig_metric,
+                    TEXT_PRIMARY,
                 )),
         );
 
-        // Watched folders + drag-and-drop hint
-        col = col
-            .child(
+        // 3. Tactile Drag-and-Drop Scan Strip
+        col = col.child(
+            div()
+                .id("drop-scan-strip")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(16.))
+                .py(px(12.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(rgb(BG_SURFACE))
+                .border_1()
+                .border_color(rgb(BORDER_STRONG))
+                .hover(|s| s.bg(rgb(BG_RAISED)).border_color(rgb(ACCENT_SAFE)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_scan_picker(cx)))
+                .child(
+                    div()
+                        .min_w(px(200.))
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon(icons::SCAN, 16., ACCENT_SAFE))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child("On-demand scan"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child("Drop files or folders anywhere onto this window, or click to browse"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(5.))
+                        .bg(rgb(BG_RAISED))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child("Browse..."),
+                ),
+        );
+
+        // 4. Watched Folders Table (clean section header + hairline-divided rows, live Add/Remove)
+        let watched = snap.status.watching.clone();
+        let watched_for_add = watched.clone();
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE));
+
+        if watched.is_empty() {
+            table = table.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .p(px(18.))
-                    .rounded(px(8.))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child("Watched folders"),
-                    )
-                    .child(watched_list),
-            )
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
+                    .px(px(16.))
+                    .py(px(18.))
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED))
-                    .child("Tip: drag and drop any file or folder anywhere onto this window to scan it immediately."),
+                    .child("No watched folders yet. Add a directory like Downloads to scan new files automatically."),
             );
+        } else {
+            for (idx, path) in watched.iter().enumerate() {
+                let p_scan = path.clone();
+                let p_remove = path.clone();
+                let all_paths = watched.clone();
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .hover(|s| s.bg(rgb(BG_RAISED)));
+                if idx > 0 {
+                    row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+                }
+                table = table.child(
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .child(icon(icons::FOLDER, 15., TEXT_MUTED))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .child(path.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("scan-watch-{idx}")))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(9.))
+                                    .py(px(4.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .bg(rgb(BG_RAISED))
+                                    .border_1()
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        let target = p_scan.clone();
+                                        this.spawn_bg_action(
+                                            format!("Started scan of {target}"),
+                                            move |c| c.trigger_scan_path(&target, false),
+                                        );
+                                    }))
+                                    .child(icon(icons::PLAY, 10., ACCENT_SAFE))
+                                    .child("Scan"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("rm-watch-{idx}")))
+                                    .w(px(26.))
+                                    .h(px(24.))
+                                    .rounded(px(5.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(BG_ALERT_TINT)))
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        let mut next = all_paths.clone();
+                                        next.retain(|x| x != &p_remove);
+                                        let removed = p_remove.clone();
+                                        this.spawn_bg_action(
+                                            format!("Stopped watching {removed}"),
+                                            move |c| c.patch_watch_paths(&next),
+                                        );
+                                    }))
+                                    .child(icon(icons::CLOSE, 13., TEXT_MUTED)),
+                            ),
+                    ),
+                );
+            }
+        }
+
+        col = col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child("Watched folders"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format!("{}", watched.len())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("btn-add-watch")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .bg(rgb(BG_SURFACE))
+                                .border_1()
+                                .border_color(rgb(BORDER_STRONG))
+                                .hover(|s| s.bg(rgb(BG_RAISED)))
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_watch_folder_picker(watched_for_add.clone(), cx);
+                                }))
+                                .child(icon(icons::FOLDER_PLUS, 13., ACCENT_SAFE))
+                                .child("Add folder"),
+                        ),
+                )
+                .child(table),
+        );
 
         col
     }
 
     fn render_quarantine(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut container = div().flex().flex_col().gap(px(12.));
+        let total_bytes: u64 = snap.quarantine.iter().map(|q| q.size).sum();
+        let mut col = div().flex().flex_col().gap(px(14.));
+
+        // Summary line
+        col = col.child(
+            div()
+                .text_xs()
+                .text_color(rgb(TEXT_MUTED))
+                .child(if snap.quarantine.is_empty() {
+                    "Isolated files are XOR-masked (SCQR format) inside a 0700 vault so they cannot execute.".to_string()
+                } else {
+                    format!(
+                        "{} isolated item{}  ·  {} stored inert (XOR-masked SCQR)",
+                        snap.quarantine.len(),
+                        if snap.quarantine.len() == 1 { "" } else { "s" },
+                        format_bytes(total_bytes)
+                    )
+                }),
+        );
+
         if snap.quarantine.is_empty() {
-            return container.child(
+            return col.child(
                 div()
-                    .p(px(24.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(36.))
+                    .px(px(20.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_PANEL))
+                    .bg(rgb(BG_SURFACE))
                     .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
-                    .text_sm()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Quarantine vault is empty. Detected threats are isolated here as inert XOR-masked blobs."),
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .child(icon(icons::CHECK_CIRCLE, 24., ACCENT_SAFE))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Quarantine vault is empty"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("Any threat caught by real-time watch or on-demand scans will be isolated here."),
+                    ),
             );
         }
 
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE));
+
         for (idx, q) in snap.quarantine.iter().enumerate() {
-            container = container.child(self.render_quarantine_row(idx, q, cx));
+            list = list.child(self.render_quarantine_row(idx, q, cx));
         }
-        container
+
+        col.child(list)
     }
 
     fn render_quarantine_row(
@@ -860,138 +1418,348 @@ impl ScourApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id_restore = q.id.clone();
-        let id_delete = q.id.clone();
+        let id_confirm = q.id.clone();
+        let id_arm = q.id.clone();
+        let confirming = self.pending_delete.as_deref() == Some(q.id.as_str());
         let sigs = if q.matches.is_empty() {
             q.verdict.clone()
         } else {
             q.matches.join(", ")
         };
 
-        div()
+        let mut row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(12.))
-            .p(px(16.))
-            .rounded(px(8.))
-            .bg(rgb(BG_PANEL))
+            .px(px(16.))
+            .py(px(14.));
+        if idx > 0 {
+            row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+        }
+
+        let actions = if confirming {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("confirm-del-{idx}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(ACCENT_ALERT))
+                        .hover(|s| s.bg(rgb(ACCENT_ALERT_HOVER)))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(0xFFFFFF))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id_confirm.clone();
+                            this.pending_delete = None;
+                            this.spawn_bg_action(
+                                "Permanently deleted quarantined file".into(),
+                                move |c| c.delete_quarantine(&id),
+                            );
+                            cx.notify();
+                        }))
+                        .child(icon(icons::TRASH, 12., 0xFFFFFF))
+                        .child("Confirm delete"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("cancel-del-{idx}")))
+                        .px(px(9.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(BG_RAISED))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .text_xs()
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pending_delete = None;
+                            cx.notify();
+                        }))
+                        .child("Cancel"),
+                )
+        } else {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("restore-{idx}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(BG_RAISED))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            let id = id_restore.clone();
+                            this.spawn_bg_action(
+                                "Restored file from quarantine".into(),
+                                move |c| c.restore_quarantine(&id),
+                            );
+                        }))
+                        .child(icon(icons::ROTATE_CCW, 12., TEXT_SECONDARY))
+                        .child("Restore"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("delete-{idx}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(BG_ALERT_TINT))
+                        .border_1()
+                        .border_color(rgb(BORDER_ALERT))
+                        .hover(|s| s.bg(rgb(ACCENT_ALERT)).text_color(rgb(0xFFFFFF)))
+                        .text_xs()
+                        .text_color(rgb(ACCENT_ALERT))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pending_delete = Some(id_arm.clone());
+                            cx.notify();
+                        }))
+                        .child(icon(icons::TRASH, 12., ACCENT_ALERT))
+                        .child("Delete"),
+                )
+        };
+
+        row.child(
+            div()
+                .min_w(px(230.))
+                .flex_1()
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .mt(px(2.))
+                        .child(icon(icons::SHIELD_ALERT, 16., ACCENT_ALERT)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(ACCENT_ALERT))
+                                        .child(sigs),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(format_relative_time(q.quarantined_at)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_PRIMARY))
+                                .child(q.original_path.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(format!(
+                                    "{}  ·  {}  ·  blake3 {}",
+                                    q.detected_type,
+                                    format_bytes(q.size),
+                                    &q.blake3[..q.blake3.len().min(16)]
+                                )),
+                        ),
+                ),
+        )
+        .child(actions)
+    }
+
+    fn event_matches_filter(ev: &AgentEvent, f: ActivityFilter) -> bool {
+        match f {
+            ActivityFilter::All => true,
+            ActivityFilter::Threats => matches!(ev.kind.as_str(), "detection" | "restored"),
+            ActivityFilter::Scans => matches!(ev.kind.as_str(), "scan_complete" | "scan_progress"),
+            ActivityFilter::Updates => ev.kind == "update_complete",
+        }
+    }
+
+    fn filter_pill(
+        &self,
+        id: &'static str,
+        label: &str,
+        count: usize,
+        filter: ActivityFilter,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.activity_filter == filter;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .bg(rgb(if active { BG_RAISED } else { BG_CANVAS }))
             .border_1()
-            .border_color(rgb(BORDER_HAIRLINE))
+            .border_color(rgb(if active { BORDER_STRONG } else { BORDER_SUBTLE }))
+            .hover(|s| s.bg(rgb(BG_SURFACE)))
+            .text_xs()
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(rgb(if active {
+                TEXT_PRIMARY
+            } else {
+                TEXT_SECONDARY
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.activity_filter = filter;
+                cx.notify();
+            }))
+            .child(label.to_string())
             .child(
                 div()
-                    .min_w(px(220.))
-                    .flex_1()
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED))
+                    .child(count.to_string()),
+            )
+    }
+
+    fn render_activity(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+        let n_all = snap.events.len();
+        let n_threats = snap
+            .events
+            .iter()
+            .filter(|e| Self::event_matches_filter(e, ActivityFilter::Threats))
+            .count();
+        let n_scans = snap
+            .events
+            .iter()
+            .filter(|e| Self::event_matches_filter(e, ActivityFilter::Scans))
+            .count();
+        let n_updates = snap
+            .events
+            .iter()
+            .filter(|e| Self::event_matches_filter(e, ActivityFilter::Updates))
+            .count();
+
+        let filtered: Vec<&AgentEvent> = snap
+            .events
+            .iter()
+            .filter(|e| Self::event_matches_filter(e, self.activity_filter))
+            .take(80)
+            .collect();
+
+        let col = div().flex().flex_col().gap(px(12.)).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(self.filter_pill("flt-all", "All", n_all, ActivityFilter::All, cx))
+                .child(self.filter_pill(
+                    "flt-threats",
+                    "Threats",
+                    n_threats,
+                    ActivityFilter::Threats,
+                    cx,
+                ))
+                .child(self.filter_pill("flt-scans", "Scans", n_scans, ActivityFilter::Scans, cx))
+                .child(self.filter_pill(
+                    "flt-updates",
+                    "Updates",
+                    n_updates,
+                    ActivityFilter::Updates,
+                    cx,
+                )),
+        );
+
+        if filtered.is_empty() {
+            return col.child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(36.))
+                    .px(px(20.))
+                    .rounded(px(8.))
+                    .bg(rgb(BG_SURFACE))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .child(icon(icons::ACTIVITY, 22., TEXT_MUTED))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(ACCENT_ALERT))
-                                    .child(sigs),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(format_relative_time(q.quarantined_at)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(TEXT_PRIMARY))
-                            .child(q.original_path.clone()),
+                            .child("No matching events"),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(TEXT_MUTED))
-                            .child(format!(
-                                "{}  |  {}  |  blake3 {}",
-                                q.detected_type,
-                                format_bytes(q.size),
-                                &q.blake3[..q.blake3.len().min(16)]
-                            )),
+                            .child("Detections, completed scans, and signature reloads stream here in real time."),
                     ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("restore-{idx}")))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .bg(rgb(BG_PANEL_HOVER))
-                            .border_1()
-                            .border_color(rgb(BORDER_HAIRLINE))
-                            .text_xs()
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                let id = id_restore.clone();
-                                this.spawn_bg_action(
-                                    "Restored file from quarantine".into(),
-                                    move |c| c.restore_quarantine(&id),
-                                );
-                            }))
-                            .child("Restore"),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("delete-{idx}")))
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .bg(rgb(ACCENT_ALERT))
-                            .text_xs()
-                            .text_color(rgb(0xFFFFFF))
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                let id = id_delete.clone();
-                                this.spawn_bg_action(
-                                    "Permanently deleted quarantined file".into(),
-                                    move |c| c.delete_quarantine(&id),
-                                );
-                            }))
-                            .child("Delete"),
-                    ),
-            )
-    }
-
-    fn render_activity(&self, snap: &AgentSnapshot) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap(px(8.));
-        if snap.events.is_empty() {
-            return list.child(
-                div()
-                    .p(px(24.))
-                    .rounded(px(8.))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
-                    .text_sm()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("No detections or scan events recorded yet."),
             );
         }
-        for ev in snap.events.iter().take(60) {
-            list = list.child(Self::render_event_row(ev));
+
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE));
+
+        for (idx, ev) in filtered.into_iter().enumerate() {
+            list = list.child(Self::render_event_row(idx, ev));
         }
-        list
+        col.child(list)
     }
 
-    fn render_event_row(ev: &AgentEvent) -> impl IntoElement {
-        let (color, summary) = match ev.kind.as_str() {
+    fn render_event_row(idx: usize, ev: &AgentEvent) -> impl IntoElement {
+        let (svg_data, color, summary, tag) = match ev.kind.as_str() {
             "detection" => {
                 let verb = if ev.quarantine_id.is_some() {
                     "Quarantined"
@@ -999,163 +1767,127 @@ impl ScourApp {
                     "Detected"
                 };
                 (
+                    icons::SHIELD_ALERT,
                     ACCENT_ALERT,
                     format!(
                         "{verb} {} in {}",
                         ev.matches.join(", "),
                         ev.path.as_deref().unwrap_or("unknown")
                     ),
+                    ev.source.as_deref().unwrap_or("realtime"),
                 )
             }
             "restored" => (
+                icons::ROTATE_CCW,
                 ACCENT_WARN,
                 format!("Restored {}", ev.path.as_deref().unwrap_or("")),
+                "vault",
             ),
-            "scan_complete" => (
-                ACCENT_SAFE,
-                format!(
-                    "Scan finished: {} files scanned, {} found ({})",
-                    ev.scanned.unwrap_or(0),
-                    ev.found.unwrap_or(0),
-                    ev.path.as_deref().unwrap_or("")
-                ),
-            ),
-            "update_complete" => (
-                if ev.ok.unwrap_or(false) {
-                    ACCENT_SAFE
-                } else {
-                    ACCENT_ALERT
-                },
-                if ev.ok.unwrap_or(false) {
-                    "Signature feeds updated and reloaded".to_string()
-                } else {
-                    format!("Feed update failed: {}", ev.error.as_deref().unwrap_or(""))
-                },
-            ),
-            other => (TEXT_MUTED, format!("Event: {other}")),
+            "scan_complete" => {
+                let n = ev.scanned.unwrap_or(0);
+                (
+                    icons::CHECK_CIRCLE,
+                    ACCENT_SAFE,
+                    format!(
+                        "Scanned {} file{}, {} found ({})",
+                        format_count(n),
+                        if n == 1 { "" } else { "s" },
+                        ev.found.unwrap_or(0),
+                        ev.path.as_deref().unwrap_or("")
+                    ),
+                    "scan",
+                )
+            }
+            "update_complete" => {
+                let ok = ev.ok.unwrap_or(false);
+                (
+                    icons::REFRESH,
+                    if ok { ACCENT_SAFE } else { ACCENT_ALERT },
+                    if ok {
+                        "Signature feeds updated and reloaded".to_string()
+                    } else {
+                        format!(
+                            "Feed update failed: {}",
+                            ev.error.as_deref().unwrap_or("")
+                        )
+                    },
+                    "feeds",
+                )
+            }
+            other => (icons::ACTIVITY, TEXT_MUTED, format!("Event: {other}"), other),
         };
 
-        let meta = format!(
-            "{}  {}",
-            ev.source.as_deref().unwrap_or(&ev.kind),
-            format_relative_time(ev.timestamp)
-        );
-
-        div()
+        let mut row = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(10.))
             .px(px(14.))
-            .py(px(10.))
-            .rounded(px(6.))
-            .bg(rgb(BG_PANEL))
-            .border_1()
-            .border_color(rgb(BORDER_HAIRLINE))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().flex_shrink_0().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(rgb(color)))
-                    .child(div().min_w_0().text_xs().text_color(rgb(TEXT_PRIMARY)).child(summary)),
-            )
-            .child(div().flex_shrink_0().text_xs().text_color(rgb(TEXT_MUTED)).child(meta))
+            .py(px(10.));
+        if idx > 0 {
+            row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+        }
+
+        row.child(
+            div()
+                .min_w(px(220.))
+                .flex_1()
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .child(div().flex_shrink_0().mt(px(2.)).child(icon(svg_data, 15., color)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(rgb(TEXT_PRIMARY))
+                        .child(summary),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(rgb(BG_RAISED))
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(tag.to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format_relative_time(ev.timestamp)),
+                ),
+        )
     }
 
     fn render_protection(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let cur_auto_q = snap.config.auto_quarantine;
         let cur_strict = snap.config.policy_strict;
         let cur_feeds = snap.config.feeds.clone();
+        let active_feed_count = FEED_CATALOG
+            .iter()
+            .filter(|item| cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id)))
+            .count();
 
-        let mut feed_cards = div().flex().flex_col().gap(px(8.));
-        for (idx, item) in FEED_CATALOG.iter().enumerate() {
-            let enabled = cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id));
-            let feeds_for_click = cur_feeds.clone();
-            let feed_id = item.id.to_string();
-            let feed_name = item.name.to_string();
-
-            feed_cards = feed_cards.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(6.))
-                    .bg(rgb(BG_RAIL))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
-                                            .child(item.name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(item.license),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(item.summary),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("toggle-feed-{idx}")))
-                            .flex_shrink_0()
-                            .px(px(10.))
-                            .py(px(5.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .bg(rgb(if enabled { ACCENT_SAFE } else { BG_PANEL }))
-                            .text_color(rgb(if enabled { 0x0B1214 } else { TEXT_MUTED }))
-                            .text_xs()
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                let mut next = feeds_for_click.clone();
-                                if enabled {
-                                    next.retain(|f| !f.eq_ignore_ascii_case(&feed_id));
-                                } else {
-                                    next.push(feed_id.clone());
-                                }
-                                let action = if enabled { "Disabled" } else { "Enabled" };
-                                this.spawn_bg_action(
-                                    format!("{action} {feed_name} (click Update feeds to recompile)"),
-                                    move |c| c.patch_feeds(&next),
-                                );
-                            }))
-                            .child(if enabled { "Active" } else { "Off" }),
-                    ),
-            );
-        }
-
-        div()
+        // Section 1: Engine Policy (single clean hairline-divided table)
+        let policy_table = div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .rounded(px(8.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE))
             .child(
                 div()
                     .flex()
@@ -1163,11 +1895,8 @@ impl ScourApp {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .p(px(16.))
-                    .rounded(px(8.))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
+                    .px(px(16.))
+                    .py(px(14.))
                     .child(
                         div()
                             .min_w_0()
@@ -1190,23 +1919,14 @@ impl ScourApp {
                             ),
                     )
                     .child(
-                        div()
-                            .id("toggle-auto-q")
-                            .flex_shrink_0()
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .bg(rgb(if cur_auto_q { ACCENT_SAFE } else { BG_PANEL_HOVER }))
-                            .text_color(rgb(if cur_auto_q { 0x0B1214 } else { TEXT_PRIMARY }))
-                            .text_xs()
-                            .on_click(cx.listener(move |this, _, _, _| {
+                        Self::toggle_switch("toggle-auto-q", cur_auto_q).on_click(cx.listener(
+                            move |this, _, _, _| {
                                 this.spawn_bg_action(
                                     "Updated automatic quarantine setting".into(),
                                     move |c| c.patch_policy(!cur_auto_q, cur_strict),
                                 );
-                            }))
-                            .child(if cur_auto_q { "Enabled" } else { "Disabled" }),
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1216,11 +1936,10 @@ impl ScourApp {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
-                    .p(px(16.))
-                    .rounded(px(8.))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(BORDER_SUBTLE))
                     .child(
                         div()
                             .min_w_0()
@@ -1239,39 +1958,133 @@ impl ScourApp {
                                 div()
                                     .text_xs()
                                     .text_color(rgb(TEXT_MUTED))
-                                    .child("Alert on VBA macros, PDF JavaScript, suspicious .lnk shortcuts, SVG scripts, and polyglots."),
+                                    .child("Flag VBA macros, PDF JavaScript, suspicious .lnk shortcuts, SVG scripts, and polyglots."),
                             ),
                     )
                     .child(
-                        div()
-                            .id("toggle-strict")
-                            .flex_shrink_0()
-                            .px(px(12.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .bg(rgb(if cur_strict { ACCENT_SAFE } else { BG_PANEL_HOVER }))
-                            .text_color(rgb(if cur_strict { 0x0B1214 } else { TEXT_PRIMARY }))
-                            .text_xs()
-                            .on_click(cx.listener(move |this, _, _, _| {
+                        Self::toggle_switch("toggle-strict", cur_strict).on_click(cx.listener(
+                            move |this, _, _, _| {
                                 this.spawn_bg_action(
-                                    "Updated strict policy setting".into(),
+                                    "Updated strict content policy".into(),
                                     move |c| c.patch_policy(cur_auto_q, !cur_strict),
                                 );
-                            }))
-                            .child(if cur_strict { "Enabled" } else { "Disabled" }),
+                            },
+                        )),
                     ),
+            );
+
+        // Section 2: Threat-Intelligence Feeds (hairline-divided table — zero nested cards)
+        let mut feeds_table = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(BG_SURFACE))
+            .border_1()
+            .border_color(rgb(BORDER_SUBTLE));
+
+        for (idx, item) in FEED_CATALOG.iter().enumerate() {
+            let enabled = cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id));
+            let feeds_for_click = cur_feeds.clone();
+            let feed_id = item.id.to_string();
+            let feed_name = item.name.to_string();
+
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .px(px(16.))
+                .py(px(12.))
+                .hover(|s| s.bg(rgb(BG_RAISED)));
+            if idx > 0 {
+                row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+            }
+
+            feeds_table = feeds_table.child(
+                row.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(item.name),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(BG_RAIL))
+                                        .border_1()
+                                        .border_color(rgb(BORDER_SUBTLE))
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(item.license),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED))
+                                .child(item.summary),
+                        ),
+                )
+                .child(
+                    Self::toggle_switch(format!("toggle-feed-{idx}"), enabled).on_click(
+                        cx.listener(move |this, _, _, _| {
+                            let mut next = feeds_for_click.clone();
+                            if enabled {
+                                next.retain(|f| !f.eq_ignore_ascii_case(&feed_id));
+                            } else {
+                                next.push(feed_id.clone());
+                            }
+                            let action = if enabled { "Disabled" } else { "Enabled" };
+                            this.spawn_bg_action(
+                                format!("{action} {feed_name} — click Update now to recompile"),
+                                move |c| c.patch_feeds(&next),
+                            );
+                        }),
+                    ),
+                ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(TEXT_PRIMARY))
+                            .child("Engine policy"),
+                    )
+                    .child(policy_table),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .p(px(16.))
-                    .rounded(px(8.))
-                    .bg(rgb(BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(BORDER_HAIRLINE))
+                    .gap(px(8.))
                     .child(
                         div()
                             .flex()
@@ -1281,22 +2094,41 @@ impl ScourApp {
                             .gap(px(8.))
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
-                                    .child("Threat-intelligence feeds"),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .child("Threat-intelligence feeds"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(TEXT_MUTED))
+                                            .child(format!(
+                                                "{active_feed_count} of {} active",
+                                                FEED_CATALOG.len()
+                                            )),
+                                    ),
                             )
                             .child(
                                 div()
                                     .id("btn-feeds-update-inline")
                                     .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
                                     .px(px(10.))
                                     .py(px(5.))
                                     .rounded(px(5.))
                                     .cursor_pointer()
-                                    .bg(rgb(BG_PANEL_HOVER))
+                                    .bg(rgb(BG_SURFACE))
                                     .border_1()
-                                    .border_color(rgb(BORDER_HAIRLINE))
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .hover(|s| s.bg(rgb(BG_RAISED)))
                                     .text_xs()
                                     .text_color(rgb(TEXT_PRIMARY))
                                     .on_click(cx.listener(|this, _, _, _| {
@@ -1305,10 +2137,15 @@ impl ScourApp {
                                             |c| c.trigger_update(),
                                         );
                                     }))
-                                    .child("Update now"),
+                                    .child(icon(icons::REFRESH, 12., ACCENT_SAFE))
+                                    .child(if snap.status.updating {
+                                        "Updating..."
+                                    } else {
+                                        "Update now"
+                                    }),
                             ),
                     )
-                    .child(feed_cards),
+                    .child(feeds_table),
             )
     }
 }
@@ -1333,14 +2170,16 @@ impl Render for ScourApp {
             .overflow_x_hidden()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .p(px(22.))
+            .gap(px(18.))
+            .px(px(26.))
+            .py(px(22.))
             .bg(rgb(BG_CANVAS))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(12.))
                     .child(
                         div()
                             .text_xl()
@@ -1351,21 +2190,29 @@ impl Render for ScourApp {
                     .child(
                         div()
                             .id("btn-refresh")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .px(px(10.))
-                            .py(px(6.))
+                            .py(px(5.))
                             .rounded(px(5.))
                             .cursor_pointer()
-                            .bg(rgb(BG_PANEL))
+                            .bg(rgb(BG_SURFACE))
                             .border_1()
-                            .border_color(rgb(BORDER_HAIRLINE))
+                            .border_color(rgb(BORDER_SUBTLE))
+                            .hover(|s| {
+                                s.bg(rgb(BG_RAISED))
+                                    .border_color(rgb(BORDER_STRONG))
+                                    .text_color(rgb(TEXT_PRIMARY))
+                            })
                             .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .hover(|s| s.text_color(rgb(TEXT_PRIMARY)))
+                            .text_color(rgb(TEXT_SECONDARY))
                             .on_click(cx.listener(|this, _, _, _| {
                                 let client = this.client.clone();
                                 let shared = this.shared.clone();
                                 std::thread::spawn(move || shared.refresh(&client));
                             }))
+                            .child(icon(icons::REFRESH, 12., TEXT_MUTED))
                             .child("Refresh"),
                     ),
             );
@@ -1376,24 +2223,40 @@ impl Render for ScourApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(10.))
                     .px(px(14.))
                     .py(px(10.))
                     .rounded(px(6.))
-                    .bg(rgb(BG_PANEL))
+                    .bg(rgb(if ok { BG_SAFE_TINT } else { BG_ALERT_TINT }))
                     .border_1()
-                    .border_color(rgb(if ok { ACCENT_SAFE } else { ACCENT_ALERT }))
-                    .child(div().text_xs().text_color(rgb(TEXT_PRIMARY)).child(msg))
+                    .border_color(rgb(if ok { BORDER_SAFE } else { BORDER_ALERT }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(
+                                if ok {
+                                    icons::CHECK_CIRCLE
+                                } else {
+                                    icons::SHIELD_ALERT
+                                },
+                                14.,
+                                if ok { ACCENT_SAFE } else { ACCENT_ALERT },
+                            ))
+                            .child(div().min_w_0().text_xs().text_color(rgb(TEXT_PRIMARY)).child(msg)),
+                    )
                     .child(
                         div()
                             .id("btn-dismiss-banner")
-                            .px(px(6.))
-                            .py(px(2.))
+                            .flex_shrink_0()
+                            .p(px(4.))
+                            .rounded(px(4.))
                             .cursor_pointer()
-                            .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
-                            .hover(|s| s.text_color(rgb(TEXT_PRIMARY)))
+                            .hover(|s| s.bg(rgb(BG_RAISED)))
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx)))
-                            .child("Dismiss"),
+                            .child(icon(icons::CLOSE, 12., TEXT_MUTED)),
                     ),
             );
         }
@@ -1401,13 +2264,16 @@ impl Render for ScourApp {
         main_col = match self.tab {
             Tab::Overview => main_col.child(self.render_overview(&snap, cx)),
             Tab::Quarantine => main_col.child(self.render_quarantine(&snap, cx)),
-            Tab::Activity => main_col.child(self.render_activity(&snap)),
+            Tab::Activity => main_col.child(self.render_activity(&snap, cx)),
             Tab::Protection => main_col.child(self.render_protection(&snap, cx)),
         };
 
         div()
             .id("scour-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
+            .overflow_hidden()
             .flex()
             .bg(rgb(BG_CANVAS))
             .text_color(rgb(TEXT_PRIMARY))
@@ -1423,21 +2289,21 @@ fn parse_initial_tab() -> Tab {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--tab" {
-            if let Some(val) = args.next() {
-                if let Some(t) = Tab::from_name(&val) {
-                    return t;
-                }
-            }
-        } else if let Some(val) = arg.strip_prefix("--tab=") {
-            if let Some(t) = Tab::from_name(val) {
+            if let Some(val) = args.next()
+                && let Some(t) = Tab::from_name(&val)
+            {
                 return t;
             }
-        }
-    }
-    if let Ok(val) = std::env::var("SCOUR_DESKTOP_TAB") {
-        if let Some(t) = Tab::from_name(&val) {
+        } else if let Some(val) = arg.strip_prefix("--tab=")
+            && let Some(t) = Tab::from_name(val)
+        {
             return t;
         }
+    }
+    if let Ok(val) = std::env::var("SCOUR_DESKTOP_TAB")
+        && let Some(t) = Tab::from_name(&val)
+    {
+        return t;
     }
     Tab::Overview
 }
@@ -1455,11 +2321,11 @@ fn main() {
             let max_w: f32 = db.size.width.into();
             let max_h: f32 = db.size.height.into();
             (
-                (max_w - 32.0).clamp(500.0, 1040.0),
-                (max_h - 64.0).clamp(440.0, 700.0),
+                (max_w - 32.0).clamp(500.0, 1080.0),
+                (max_h - 64.0).clamp(460.0, 720.0),
             )
         } else {
-            (1040.0, 700.0)
+            (1080.0, 720.0)
         };
         let win_bounds = Bounds::centered(None, size(px(target_w), px(target_h)), cx);
         let opts = WindowOptions {
@@ -1471,8 +2337,13 @@ fn main() {
             ..WindowOptions::default()
         };
         let c = client.clone();
-        cx.open_window(opts, |_, cx| cx.new(|cx| ScourApp::new(c, initial_tab, cx)))
-            .expect("opening scour-desktop window");
+        cx.open_window(opts, |window, cx| {
+            let view = cx.new(|cx| ScourApp::new(c, initial_tab, cx));
+            let fh = view.read(cx).focus_handle.clone();
+            window.focus(&fh, cx);
+            view
+        })
+        .expect("opening scour-desktop window");
         cx.activate(true);
     });
 }
