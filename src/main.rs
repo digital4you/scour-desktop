@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 
 use api::{
@@ -5,8 +7,8 @@ use api::{
     format_bytes, format_relative_time, format_uptime,
 };
 use gpui::{
-    App, Context, ExternalPaths, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
-    SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, bounds, div,
+    App, Bounds, Context, ExternalPaths, FontWeight, IntoElement, ParentElement, PathPromptOptions,
+    Render, SharedString, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, rgb, size,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +34,18 @@ enum Tab {
     Quarantine,
     Activity,
     Protection,
+}
+
+impl Tab {
+    fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "overview" => Some(Self::Overview),
+            "quarantine" => Some(Self::Quarantine),
+            "activity" => Some(Self::Activity),
+            "protection" | "feeds" => Some(Self::Protection),
+            _ => None,
+        }
+    }
 }
 
 struct SharedState {
@@ -69,7 +83,7 @@ struct ScourApp {
 }
 
 impl ScourApp {
-    fn new(client: AgentClient, cx: &mut Context<Self>) -> Self {
+    fn new(client: AgentClient, initial_tab: Tab, cx: &mut Context<Self>) -> Self {
         let initial = client.fetch_snapshot(None);
         let shared = Arc::new(SharedState {
             snapshot: Mutex::new(initial),
@@ -172,7 +186,7 @@ impl ScourApp {
         Self {
             client,
             shared,
-            tab: Tab::Overview,
+            tab: initial_tab,
         }
     }
 
@@ -1339,14 +1353,38 @@ impl Render for ScourApp {
     }
 }
 
+fn parse_initial_tab() -> Tab {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--tab" {
+            if let Some(val) = args.next() {
+                if let Some(t) = Tab::from_name(&val) {
+                    return t;
+                }
+            }
+        } else if let Some(val) = arg.strip_prefix("--tab=") {
+            if let Some(t) = Tab::from_name(val) {
+                return t;
+            }
+        }
+    }
+    if let Ok(val) = std::env::var("SCOUR_DESKTOP_TAB") {
+        if let Some(t) = Tab::from_name(&val) {
+            return t;
+        }
+    }
+    Tab::Overview
+}
+
 fn main() {
     let agent_url = std::env::var("SCOUR_AGENT_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
     let api_key = std::env::var("SCOUR_AGENT_API_KEY").ok();
+    let initial_tab = parse_initial_tab();
     let client = AgentClient::new(agent_url, api_key);
 
     gpui_platform::application().run(move |cx: &mut App| {
-        let win_bounds = bounds(gpui::Point::default(), size(px(1020.), px(680.)));
+        let win_bounds = Bounds::centered(None, size(px(1040.), px(700.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(win_bounds)),
             titlebar: Some(TitlebarOptions {
@@ -1356,7 +1394,7 @@ fn main() {
             ..WindowOptions::default()
         };
         let c = client.clone();
-        cx.open_window(opts, |_, cx| cx.new(|cx| ScourApp::new(c, cx)))
+        cx.open_window(opts, |_, cx| cx.new(|cx| ScourApp::new(c, initial_tab, cx)))
             .expect("opening scour-desktop window");
         cx.activate(true);
     });

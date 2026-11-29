@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary (Windows)
+        run: cargo build --release --no-default-features
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scour-desktop-windows-x86_64
+          path: target/release/scour-desktop.exe
+          retention-days: 14
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libvulkan-dev pkg-config libfontconfig1-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary (Linux Wayland)
+        run: cargo build --release
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scour-desktop-linux-x86_64
+          path: target/release/scour-desktop
+          retention-days: 14
