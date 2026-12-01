@@ -8,14 +8,18 @@ use api::{
     format_bytes, format_count, format_relative_time, format_uptime,
 };
 use gpui::{
-    App, Bounds, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString, Styled, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, BoxShadow, Context, Corners, CursorStyle, Decorations, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
+    MAX_BUTTONS_PER_SIDE, MouseButton, ParentElement, PathPromptOptions, Pixels, Point, Render,
+    ResizeEdge, SharedString, Size, Styled, Tiling, TitlebarOptions, Window, WindowBounds,
+    WindowButton, WindowButtonLayout, WindowControlArea, WindowOptions, canvas, div, point,
+    prelude::*, px, rgb, size, transparent_black,
 };
 use icons::icon;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
 
 // Obsidian Instrument Palette — restrained, high-contrast workstation security console
 const BG_RAIL: u32 = 0x0A0E14;
@@ -45,6 +49,13 @@ const ACCENT_ALERT_HOVER: u32 = 0xF57162;
 const ACCENT_WARN: u32 = 0xE2A63B;
 const INK_ON_SAFE: u32 = 0x071314;
 
+const BG_TITLEBAR_INACTIVE: u32 = 0x080B10;
+const BG_CLOSE_HOVER: u32 = 0x8F2D2A;
+const CSD_SHADOW: Pixels = px(10.0);
+const CSD_ROUNDING: Pixels = px(10.0);
+const CSD_BORDER: Pixels = px(1.0);
+const TITLEBAR_HEIGHT: Pixels = px(34.0);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Overview,
@@ -73,41 +84,165 @@ enum ActivityFilter {
     Updates,
 }
 
+/// Zero-allocation async notification primitive so background threads wake the UI immediately
+/// with zero idle polling timer overhead.
+struct WakeSignal {
+    notified: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl WakeSignal {
+    fn new() -> Self {
+        Self {
+            notified: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn notify(&self) {
+        self.notified.store(true, Ordering::Release);
+        if let Some(w) = self.waker.lock().ok().and_then(|mut g| g.take()) {
+            w.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            if self.notified.swap(false, Ordering::AcqRel) {
+                return Poll::Ready(());
+            }
+            if let Ok(mut g) = self.waker.lock() {
+                *g = Some(cx.waker().clone());
+            }
+            if self.notified.swap(false, Ordering::AcqRel) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
 struct SharedState {
-    snapshot: Mutex<AgentSnapshot>,
+    snapshot: Mutex<Arc<AgentSnapshot>>,
     banner: Mutex<Option<(bool, String)>>,
-    dirty: AtomicBool,
+    last_progress_wake: Mutex<Option<Instant>>,
+    wake: WakeSignal,
 }
 
 impl SharedState {
+    fn snapshot(&self) -> Arc<AgentSnapshot> {
+        self.snapshot
+            .lock()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(AgentSnapshot::default()))
+    }
+
+    fn banner(&self) -> Option<(bool, String)> {
+        self.banner.lock().ok().and_then(|g| g.clone())
+    }
+
     fn set_banner(&self, ok: bool, msg: String) {
         if let Ok(mut b) = self.banner.lock() {
             *b = Some((ok, msg));
         }
-        self.dirty.store(true, Ordering::Release);
+        self.wake.notify();
+    }
+
+    fn clear_banner(&self) {
+        if let Ok(mut b) = self.banner.lock() {
+            *b = None;
+        }
+    }
+
+    fn update_scan_progress(&self, prog: ActiveScanProgress) {
+        if let Ok(mut g) = self.snapshot.lock() {
+            let mut next = (**g).clone();
+            next.active_scan = Some(prog);
+            *g = Arc::new(next);
+        }
+        // Coalesce high-frequency progress events to ~20fps so large scans stay silky smooth.
+        let should_wake = self
+            .last_progress_wake
+            .lock()
+            .map(|mut last| {
+                let now = Instant::now();
+                if last.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(50)) {
+                    *last = Some(now);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(true);
+        if should_wake {
+            self.wake.notify();
+        }
+    }
+
+    fn clear_active_scan(&self) {
+        if let Ok(mut g) = self.snapshot.lock()
+            && g.active_scan.is_some()
+        {
+            let mut next = (**g).clone();
+            next.active_scan = None;
+            *g = Arc::new(next);
+        }
+        if let Ok(mut last) = self.last_progress_wake.lock() {
+            *last = None;
+        }
+    }
+
+    fn mutate_optimistic(&self, f: impl FnOnce(&mut AgentSnapshot)) -> Arc<AgentSnapshot> {
+        if let Ok(mut g) = self.snapshot.lock() {
+            let mut next = (**g).clone();
+            f(&mut next);
+            let arc = Arc::new(next);
+            *g = Arc::clone(&arc);
+            return arc;
+        }
+        self.snapshot()
     }
 
     fn refresh(&self, client: &AgentClient) {
-        let prev_scan = self
-            .snapshot
-            .lock()
-            .ok()
-            .and_then(|g| g.active_scan.clone());
-        let next = client.fetch_snapshot(prev_scan);
+        let prev = self.snapshot();
+        let next = client.fetch_snapshot(prev.active_scan.clone());
+        let changed = !prev.visibly_eq(&next);
         if let Ok(mut g) = self.snapshot.lock() {
-            *g = next;
+            *g = Arc::new(next);
         }
-        self.dirty.store(true, Ordering::Release);
+        if changed {
+            self.wake.notify();
+        }
+    }
+
+    fn light_sync(&self, client: &AgentClient) -> bool {
+        let prev = self.snapshot();
+        let next = client.fetch_light_sync(&prev);
+        let connected = next.connected;
+        let changed = !prev.visibly_eq(&next);
+        if let Ok(mut g) = self.snapshot.lock() {
+            *g = Arc::new(next);
+        }
+        if changed {
+            self.wake.notify();
+        }
+        connected
     }
 }
 
 struct ScourApp {
     client: AgentClient,
     shared: Arc<SharedState>,
+    snap: Arc<AgentSnapshot>,
+    banner: Option<(bool, String)>,
     tab: Tab,
     activity_filter: ActivityFilter,
     pending_delete: Option<String>,
     focus_handle: FocusHandle,
+    should_move: bool,
+    resize_edge: Option<ResizeEdge>,
 }
 
 impl Focusable for ScourApp {
@@ -118,40 +253,37 @@ impl Focusable for ScourApp {
 
 impl ScourApp {
     fn new(client: AgentClient, initial_tab: Tab, cx: &mut Context<Self>) -> Self {
+        let init_snap = Arc::new(AgentSnapshot::default());
         let shared = Arc::new(SharedState {
-            snapshot: Mutex::new(AgentSnapshot::default()),
+            snapshot: Mutex::new(Arc::clone(&init_snap)),
             banner: Mutex::new(None),
-            dirty: AtomicBool::new(false),
+            last_progress_wake: Mutex::new(None),
+            wake: WakeSignal::new(),
         });
 
         // Initial snapshot off the UI thread
         {
             let init_client = client.clone();
-            let init_shared = shared.clone();
+            let init_shared = Arc::clone(&shared);
             std::thread::spawn(move || init_shared.refresh(&init_client));
         }
 
         // Background SSE listener for instant detections, progress, and updates
         {
             let sse_client = client.clone();
-            let sse_shared = shared.clone();
+            let sse_shared = Arc::clone(&shared);
             std::thread::spawn(move || loop {
                 let res = sse_client.stream_events_once(|ev| match ev.kind.as_str() {
                     "scan_progress" => {
-                        if let Ok(mut g) = sse_shared.snapshot.lock() {
-                            g.active_scan = Some(ActiveScanProgress {
-                                job_id: ev.job_id.clone().unwrap_or_default(),
-                                scanned: ev.scanned.unwrap_or(0),
-                                found: ev.found.unwrap_or(0),
-                                current: ev.current.clone().unwrap_or_default(),
-                            });
-                        }
-                        sse_shared.dirty.store(true, Ordering::Release);
+                        sse_shared.update_scan_progress(ActiveScanProgress {
+                            job_id: ev.job_id.clone().unwrap_or_default(),
+                            scanned: ev.scanned.unwrap_or(0),
+                            found: ev.found.unwrap_or(0),
+                            current: ev.current.clone().unwrap_or_default(),
+                        });
                     }
                     "scan_complete" => {
-                        if let Ok(mut g) = sse_shared.snapshot.lock() {
-                            g.active_scan = None;
-                        }
+                        sse_shared.clear_active_scan();
                         let found = ev.found.unwrap_or(0);
                         let scanned = ev.scanned.unwrap_or(0);
                         let msg = if found == 0 {
@@ -217,26 +349,34 @@ impl ScourApp {
             });
         }
 
-        // Gentle 4s sync for uptime and agent reconnects
+        // Low-overhead differential sync (10s when connected, 3s when reconnecting)
         {
             let poll_client = client.clone();
-            let poll_shared = shared.clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(4));
-                poll_shared.refresh(&poll_client);
+            let poll_shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                let mut connected = true;
+                loop {
+                    std::thread::sleep(Duration::from_secs(if connected { 10 } else { 3 }));
+                    connected = poll_shared.light_sync(&poll_client);
+                }
             });
         }
 
-        // Foreground UI notifier
-        let ui_shared = shared.clone();
+        // Event-driven UI wakeup (zero idle timer wakeups, <1ms reaction to SSE/actions)
+        let ui_shared = Arc::clone(&shared);
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(120))
-                .await;
-            if ui_shared.dirty.swap(false, Ordering::AcqRel) {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
+            ui_shared.wake.wait().await;
+            let next_snap = ui_shared.snapshot();
+            let next_banner = ui_shared.banner();
+            if this
+                .update(cx, |this, cx| {
+                    this.snap = next_snap;
+                    this.banner = next_banner;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                break;
             }
         })
         .detach();
@@ -244,29 +384,25 @@ impl ScourApp {
         Self {
             client,
             shared,
+            snap: init_snap,
+            banner: None,
             tab: initial_tab,
             activity_filter: ActivityFilter::All,
             pending_delete: None,
             focus_handle: cx.focus_handle(),
+            should_move: false,
+            resize_edge: None,
         }
-    }
-
-    fn snapshot(&self) -> AgentSnapshot {
-        self.shared
-            .snapshot
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
-    }
-
-    fn banner(&self) -> Option<(bool, String)> {
-        self.shared.banner.lock().ok().and_then(|g| g.clone())
     }
 
     fn dismiss_banner(&mut self, cx: &mut Context<Self>) {
-        if let Ok(mut b) = self.shared.banner.lock() {
-            *b = None;
-        }
+        self.shared.clear_banner();
+        self.banner = None;
+        cx.notify();
+    }
+
+    fn apply_optimistic(&mut self, f: impl FnOnce(&mut AgentSnapshot), cx: &mut Context<Self>) {
+        self.snap = self.shared.mutate_optimistic(f);
         cx.notify();
     }
 
@@ -394,7 +530,15 @@ impl ScourApp {
         cx.notify();
     }
 
-    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+            && !ev.keystroke.modifiers.alt
+            && !ev.keystroke.modifiers.shift
+            && matches!(ev.keystroke.key.as_str(), "q" | "w")
+        {
+            window.remove_window();
+            return;
+        }
         if ev.keystroke.modifiers.control
             || ev.keystroke.modifiers.alt
             || ev.keystroke.modifiers.platform
@@ -430,7 +574,7 @@ impl ScourApp {
                 if self.pending_delete.is_some() {
                     self.pending_delete = None;
                     cx.notify();
-                } else if self.banner().is_some() {
+                } else if self.banner.is_some() {
                     self.dismiss_banner(cx);
                 }
             }
@@ -475,7 +619,7 @@ impl ScourApp {
     fn nav_button(
         &self,
         id: &'static str,
-        svg_data: &'static [u8],
+        icon_path: &'static str,
         label: &str,
         shortcut: &'static str,
         badge: Option<usize>,
@@ -509,7 +653,7 @@ impl ScourApp {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .child(icon(svg_data, 15., icon_color))
+                    .child(icon(icon_path, 15., icon_color))
                     .child(
                         div()
                             .text_sm()
@@ -602,9 +746,9 @@ impl ScourApp {
                                             .gap(px(9.))
                                             .child(
                                                 div()
-                                                    .w(px(26.))
-                                                    .h(px(26.))
-                                                    .rounded(px(6.))
+                                                    .w(px(28.))
+                                                    .h(px(28.))
+                                                    .rounded(px(7.))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -612,8 +756,8 @@ impl ScourApp {
                                                     .border_1()
                                                     .border_color(rgb(BORDER_SAFE))
                                                     .child(icon(
-                                                        icons::SHIELD_CHECK,
-                                                        15.,
+                                                        icons::BRAND_MARK,
+                                                        16.,
                                                         ACCENT_SAFE,
                                                     )),
                                             )
@@ -1173,8 +1317,7 @@ impl ScourApp {
         );
 
         // 4. Watched Folders Table (clean section header + hairline-divided rows, live Add/Remove)
-        let watched = snap.status.watching.clone();
-        let watched_for_add = watched.clone();
+        let watched = &snap.status.watching;
         let mut table = div()
             .flex()
             .flex_col()
@@ -1196,7 +1339,6 @@ impl ScourApp {
             for (idx, path) in watched.iter().enumerate() {
                 let p_scan = path.clone();
                 let p_remove = path.clone();
-                let all_paths = watched.clone();
                 let mut row = div()
                     .flex()
                     .flex_wrap()
@@ -1269,10 +1411,18 @@ impl ScourApp {
                                     .justify_center()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(rgb(BG_ALERT_TINT)))
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        let mut next = all_paths.clone();
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut next = this.snap.status.watching.clone();
                                         next.retain(|x| x != &p_remove);
                                         let removed = p_remove.clone();
+                                        let optimistic = next.clone();
+                                        this.apply_optimistic(
+                                            |s| {
+                                                s.status.watching = optimistic.clone();
+                                                s.config.watch_paths = optimistic;
+                                            },
+                                            cx,
+                                        );
                                         this.spawn_bg_action(
                                             format!("Stopped watching {removed}"),
                                             move |c| c.patch_watch_paths(&next),
@@ -1332,8 +1482,9 @@ impl ScourApp {
                                 .hover(|s| s.bg(rgb(BG_RAISED)))
                                 .text_xs()
                                 .text_color(rgb(TEXT_PRIMARY))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_watch_folder_picker(watched_for_add.clone(), cx);
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let current = this.snap.status.watching.clone();
+                                    this.open_watch_folder_picker(current, cx);
                                 }))
                                 .child(icon(icons::FOLDER_PLUS, 13., ACCENT_SAFE))
                                 .child("Add folder"),
@@ -1874,7 +2025,7 @@ impl ScourApp {
     fn render_protection(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
         let cur_auto_q = snap.config.auto_quarantine;
         let cur_strict = snap.config.policy_strict;
-        let cur_feeds = snap.config.feeds.clone();
+        let cur_feeds = &snap.config.feeds;
         let active_feed_count = FEED_CATALOG
             .iter()
             .filter(|item| cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id)))
@@ -1920,10 +2071,18 @@ impl ScourApp {
                     )
                     .child(
                         Self::toggle_switch("toggle-auto-q", cur_auto_q).on_click(cx.listener(
-                            move |this, _, _, _| {
+                            move |this, _, _, cx| {
+                                let next_auto = !cur_auto_q;
+                                this.apply_optimistic(
+                                    |s| {
+                                        s.config.auto_quarantine = next_auto;
+                                        s.status.auto_quarantine = next_auto;
+                                    },
+                                    cx,
+                                );
                                 this.spawn_bg_action(
                                     "Updated automatic quarantine setting".into(),
-                                    move |c| c.patch_policy(!cur_auto_q, cur_strict),
+                                    move |c| c.patch_policy(next_auto, cur_strict),
                                 );
                             },
                         )),
@@ -1963,10 +2122,18 @@ impl ScourApp {
                     )
                     .child(
                         Self::toggle_switch("toggle-strict", cur_strict).on_click(cx.listener(
-                            move |this, _, _, _| {
+                            move |this, _, _, cx| {
+                                let next_strict = !cur_strict;
+                                this.apply_optimistic(
+                                    |s| {
+                                        s.config.policy_strict = next_strict;
+                                        s.status.policy_strict = next_strict;
+                                    },
+                                    cx,
+                                );
                                 this.spawn_bg_action(
                                     "Updated strict content policy".into(),
-                                    move |c| c.patch_policy(cur_auto_q, !cur_strict),
+                                    move |c| c.patch_policy(cur_auto_q, next_strict),
                                 );
                             },
                         )),
@@ -1984,9 +2151,8 @@ impl ScourApp {
 
         for (idx, item) in FEED_CATALOG.iter().enumerate() {
             let enabled = cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id));
-            let feeds_for_click = cur_feeds.clone();
-            let feed_id = item.id.to_string();
-            let feed_name = item.name.to_string();
+            let feed_id = item.id;
+            let feed_name = item.name;
 
             let mut row = div()
                 .flex()
@@ -2044,13 +2210,15 @@ impl ScourApp {
                 )
                 .child(
                     Self::toggle_switch(format!("toggle-feed-{idx}"), enabled).on_click(
-                        cx.listener(move |this, _, _, _| {
-                            let mut next = feeds_for_click.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            let mut next = this.snap.config.feeds.clone();
                             if enabled {
-                                next.retain(|f| !f.eq_ignore_ascii_case(&feed_id));
+                                next.retain(|f| !f.eq_ignore_ascii_case(feed_id));
                             } else {
-                                next.push(feed_id.clone());
+                                next.push(feed_id.to_string());
                             }
+                            let optimistic = next.clone();
+                            this.apply_optimistic(|s| s.config.feeds = optimistic, cx);
                             let action = if enabled { "Disabled" } else { "Enabled" };
                             this.spawn_bg_action(
                                 format!("{action} {feed_name} — click Update now to recompile"),
@@ -2150,10 +2318,261 @@ impl ScourApp {
     }
 }
 
+fn default_button_layout() -> WindowButtonLayout {
+    WindowButtonLayout {
+        left: [None; MAX_BUTTONS_PER_SIDE],
+        right: [
+            Some(WindowButton::Minimize),
+            Some(WindowButton::Maximize),
+            Some(WindowButton::Close),
+        ],
+    }
+}
+
+fn resize_edge(
+    pos: Point<Pixels>,
+    shadow_size: Pixels,
+    window_size: Size<Pixels>,
+    tiling: Tiling,
+) -> Option<ResizeEdge> {
+    let bounds = Bounds::new(Point::default(), window_size).inset(shadow_size * 1.5);
+    if bounds.contains(&pos) {
+        return None;
+    }
+
+    let corner_size = size(shadow_size * 1.5, shadow_size * 1.5);
+    let top_left = Bounds::new(point(px(0.), px(0.)), corner_size);
+    if !tiling.top && !tiling.left && top_left.contains(&pos) {
+        return Some(ResizeEdge::TopLeft);
+    }
+
+    let top_right = Bounds::new(
+        point(window_size.width - corner_size.width, px(0.)),
+        corner_size,
+    );
+    if !tiling.top && !tiling.right && top_right.contains(&pos) {
+        return Some(ResizeEdge::TopRight);
+    }
+
+    let bottom_left = Bounds::new(
+        point(px(0.), window_size.height - corner_size.height),
+        corner_size,
+    );
+    if !tiling.bottom && !tiling.left && bottom_left.contains(&pos) {
+        return Some(ResizeEdge::BottomLeft);
+    }
+
+    let bottom_right = Bounds::new(
+        point(
+            window_size.width - corner_size.width,
+            window_size.height - corner_size.height,
+        ),
+        corner_size,
+    );
+    if !tiling.bottom && !tiling.right && bottom_right.contains(&pos) {
+        return Some(ResizeEdge::BottomRight);
+    }
+
+    if !tiling.top && pos.y < shadow_size {
+        Some(ResizeEdge::Top)
+    } else if !tiling.bottom && pos.y > window_size.height - shadow_size {
+        Some(ResizeEdge::Bottom)
+    } else if !tiling.left && pos.x < shadow_size {
+        Some(ResizeEdge::Left)
+    } else if !tiling.right && pos.x > window_size.width - shadow_size {
+        Some(ResizeEdge::Right)
+    } else {
+        None
+    }
+}
+
+fn render_window_controls(
+    side_id: &'static str,
+    buttons: [Option<WindowButton>; MAX_BUTTONS_PER_SIDE],
+    window: &Window,
+) -> AnyElement {
+    let supported = window.window_controls();
+    let is_maximized = window.is_maximized();
+    let is_minimizable = window.is_minimizable();
+    let is_resizable = window.is_resizable();
+
+    let items: Vec<AnyElement> = buttons
+        .iter()
+        .filter_map(|b| *b)
+        .filter(|b| match b {
+            WindowButton::Minimize => supported.minimize && is_minimizable,
+            WindowButton::Maximize => supported.maximize && is_resizable,
+            WindowButton::Close => true,
+        })
+        .map(|button| {
+            let (id, svg_data, is_close) = match button {
+                WindowButton::Minimize => ("win-btn-minimize", icons::WIN_MINIMIZE, false),
+                WindowButton::Maximize => (
+                    "win-btn-maximize",
+                    if is_maximized {
+                        icons::WIN_RESTORE
+                    } else {
+                        icons::WIN_MAXIMIZE
+                    },
+                    false,
+                ),
+                WindowButton::Close => ("win-btn-close", icons::CLOSE, true),
+            };
+            div()
+                .id(id)
+                .w(px(26.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    if is_close {
+                        s.bg(rgb(BG_CLOSE_HOVER))
+                    } else {
+                        s.bg(rgb(BG_RAISED))
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    match button {
+                        WindowButton::Minimize => window.minimize_window(),
+                        WindowButton::Maximize => window.zoom_window(),
+                        WindowButton::Close => window.remove_window(),
+                    }
+                })
+                .child(icon(
+                    svg_data,
+                    12.,
+                    if is_close {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    },
+                ))
+                .into_any_element()
+        })
+        .collect();
+
+    div()
+        .id(side_id)
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .when(!items.is_empty(), |el| {
+            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .children(items)
+        })
+        .into_any_element()
+}
+
+impl ScourApp {
+    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = window.is_window_active();
+        let bg = if active {
+            BG_RAIL
+        } else {
+            BG_TITLEBAR_INACTIVE
+        };
+        let supported = window.window_controls();
+        let layout = cx.button_layout().unwrap_or_else(default_button_layout);
+
+        div()
+            .id("csd-titlebar")
+            .window_control_area(WindowControlArea::Drag)
+            .w_full()
+            .h(TITLEBAR_HEIGHT)
+            .flex_shrink_0()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(10.))
+            .bg(rgb(bg))
+            .border_b_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .on_mouse_down_out(cx.listener(|this, _, _, _| {
+                this.should_move = false;
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.should_move = false;
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.should_move = true;
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, _, window, _| {
+                if this.should_move {
+                    this.should_move = false;
+                    window.start_window_move();
+                }
+            }))
+            .when(supported.maximize && window.is_resizable(), |el| {
+                el.on_click(|ev, window, _| {
+                    if ev.click_count() == 2 {
+                        window.zoom_window();
+                    }
+                })
+            })
+            .when(supported.window_menu, |el| {
+                el.on_mouse_down(MouseButton::Right, |ev, window, _| {
+                    window.show_window_menu(ev.position);
+                })
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if active {
+                                TEXT_SECONDARY
+                            } else {
+                                TEXT_MUTED
+                            }))
+                            .child(icon(
+                                icons::BRAND_MARK,
+                                13.,
+                                if active { ACCENT_SAFE } else { TEXT_MUTED },
+                            ))
+                            .child("scour"),
+                    ),
+            )
+            .child(render_window_controls(
+                "win-controls-left",
+                layout.left,
+                window,
+            ))
+            .child(render_window_controls(
+                "win-controls-right",
+                layout.right,
+                window,
+            ))
+    }
+}
+
 impl Render for ScourApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let snap = self.snapshot();
-        let banner = self.banner();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let snap = Arc::clone(&self.snap);
+        let banner = self.banner.clone();
         let heading = match self.tab {
             Tab::Overview => "Overview",
             Tab::Quarantine => "Quarantine vault",
@@ -2268,11 +2687,13 @@ impl Render for ScourApp {
             Tab::Protection => main_col.child(self.render_protection(&snap, cx)),
         };
 
-        div()
+        let app_body = div()
             .id("scour-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .overflow_hidden()
             .flex()
             .bg(rgb(BG_CANVAS))
@@ -2281,7 +2702,174 @@ impl Render for ScourApp {
                 this.handle_dropped_paths(paths, cx);
             }))
             .child(self.render_sidebar(&snap, cx))
-            .child(main_col)
+            .child(main_col);
+
+        let decorations = window.window_decorations();
+        let is_resizable = window.is_resizable();
+
+        match decorations {
+            Decorations::Server => {
+                window.set_client_inset(px(0.0));
+                window.set_client_corner_radii(Corners::default());
+                div()
+                    .id("window-backdrop")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(app_body)
+            }
+            Decorations::Client { tiling } => {
+                let corner_radii = Corners {
+                    top_left: if !tiling.top && !tiling.left {
+                        CSD_ROUNDING
+                    } else {
+                        px(0.0)
+                    },
+                    top_right: if !tiling.top && !tiling.right {
+                        CSD_ROUNDING
+                    } else {
+                        px(0.0)
+                    },
+                    bottom_left: if !tiling.bottom && !tiling.left {
+                        CSD_ROUNDING
+                    } else {
+                        px(0.0)
+                    },
+                    bottom_right: if !tiling.bottom && !tiling.right {
+                        CSD_ROUNDING
+                    } else {
+                        px(0.0)
+                    },
+                };
+                window.set_client_inset(CSD_SHADOW);
+                window.set_client_corner_radii(corner_radii);
+
+                let active = window.is_window_active();
+                let show_titlebar = !window.is_fullscreen();
+
+                let inner = div()
+                    .cursor(CursorStyle::Arrow)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .bg(rgb(BG_CANVAS))
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if this.resize_edge.take().is_some() {
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .rounded_tl(corner_radii.top_left)
+                    .rounded_tr(corner_radii.top_right)
+                    .rounded_bl(corner_radii.bottom_left)
+                    .rounded_br(corner_radii.bottom_right)
+                    .border_color(rgb(if active { BORDER_STRONG } else { BORDER_SUBTLE }))
+                    .when(!tiling.top, |el| el.border_t(CSD_BORDER))
+                    .when(!tiling.bottom, |el| el.border_b(CSD_BORDER))
+                    .when(!tiling.left, |el| el.border_l(CSD_BORDER))
+                    .when(!tiling.right, |el| el.border_r(CSD_BORDER))
+                    .when(!tiling.is_tiled(), |el| {
+                        el.shadow(vec![
+                            BoxShadow::new(
+                                px(0.),
+                                px(2.),
+                                Hsla {
+                                    h: 0.,
+                                    s: 0.,
+                                    l: 0.,
+                                    a: 0.45,
+                                },
+                            )
+                            .blur_radius(CSD_SHADOW / 2.),
+                        ])
+                    })
+                    .when(show_titlebar, |el| {
+                        el.child(self.render_titlebar(window, cx))
+                    })
+                    .child(app_body);
+
+                div()
+                    .id("window-backdrop")
+                    .size_full()
+                    .bg(transparent_black())
+                    .rounded_tl(corner_radii.top_left)
+                    .rounded_tr(corner_radii.top_right)
+                    .rounded_bl(corner_radii.bottom_left)
+                    .rounded_br(corner_radii.bottom_right)
+                    .when(!tiling.top, |el| el.pt(CSD_SHADOW))
+                    .when(!tiling.bottom, |el| el.pb(CSD_SHADOW))
+                    .when(!tiling.left, |el| el.pl(CSD_SHADOW))
+                    .when(!tiling.right, |el| el.pr(CSD_SHADOW))
+                    .when(is_resizable, |el| {
+                        el.on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, window, cx| {
+                            let next = resize_edge(
+                                ev.position,
+                                CSD_SHADOW,
+                                window.viewport_size(),
+                                tiling,
+                            );
+                            if next != this.resize_edge {
+                                this.resize_edge = next;
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Left, move |ev, window, _| {
+                            if let Some(edge) = resize_edge(
+                                ev.position,
+                                CSD_SHADOW,
+                                window.viewport_size(),
+                                tiling,
+                            ) {
+                                window.start_window_resize(edge);
+                            }
+                        })
+                    })
+                    .child(inner)
+                    .when(is_resizable, |el| {
+                        el.child(
+                            canvas(
+                                |_bounds, window, _| {
+                                    window.insert_hitbox(
+                                        Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()),
+                                        HitboxBehavior::Normal,
+                                    )
+                                },
+                                move |_bounds, hitbox, window, _| {
+                                    let mouse = window.mouse_position();
+                                    let Some(edge) = resize_edge(
+                                        mouse,
+                                        CSD_SHADOW,
+                                        window.viewport_size(),
+                                        tiling,
+                                    ) else {
+                                        return;
+                                    };
+                                    window.set_cursor_style(
+                                        match edge {
+                                            ResizeEdge::Top | ResizeEdge::Bottom => {
+                                                CursorStyle::ResizeUpDown
+                                            }
+                                            ResizeEdge::Left | ResizeEdge::Right => {
+                                                CursorStyle::ResizeLeftRight
+                                            }
+                                            ResizeEdge::TopLeft | ResizeEdge::BottomRight => {
+                                                CursorStyle::ResizeUpLeftDownRight
+                                            }
+                                            ResizeEdge::TopRight | ResizeEdge::BottomLeft => {
+                                                CursorStyle::ResizeUpRightDownLeft
+                                            }
+                                        },
+                                        &hitbox,
+                                    );
+                                },
+                            )
+                            .size_full()
+                            .absolute(),
+                        )
+                    })
+            }
+        }
     }
 }
 
@@ -2315,7 +2903,16 @@ fn main() {
     let initial_tab = parse_initial_tab();
     let client = AgentClient::new(agent_url, api_key);
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application()
+        .with_assets(icons::EmbeddedAssets)
+        .run(move |cx: &mut App| {
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
         let (target_w, target_h) = if let Some(display) = cx.primary_display() {
             let db = display.bounds();
             let max_w: f32 = db.size.width.into();
@@ -2330,6 +2927,8 @@ fn main() {
         let win_bounds = Bounds::centered(None, size(px(target_w), px(target_h)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(win_bounds)),
+            window_min_size: Some(size(px(640.0), px(460.0))),
+            app_id: Some("scour-desktop".to_string()),
             titlebar: Some(TitlebarOptions {
                 title: Some("scour".into()),
                 ..Default::default()
@@ -2338,7 +2937,22 @@ fn main() {
         };
         let c = client.clone();
         cx.open_window(opts, |window, cx| {
-            let view = cx.new(|cx| ScourApp::new(c, initial_tab, cx));
+            let view = cx.new(|cx| {
+                cx.observe_window_appearance(window, |_, window, _| {
+                    window.refresh();
+                })
+                .detach();
+                cx.observe_window_activation(window, |this: &mut ScourApp, _, cx| {
+                    this.should_move = false;
+                    cx.notify();
+                })
+                .detach();
+                cx.observe_window_bounds(window, |_, _, cx| {
+                    cx.notify();
+                })
+                .detach();
+                ScourApp::new(c, initial_tab, cx)
+            });
             let fh = view.read(cx).focus_handle.clone();
             window.focus(&fh, cx);
             view

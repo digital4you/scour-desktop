@@ -54,7 +54,7 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
     },
 ];
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct AgentStatus {
     pub status: String,
     pub version: String,
@@ -80,7 +80,7 @@ pub struct AgentStatus {
     pub updating: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct QuarantineEntry {
     pub id: String,
     pub original_path: String,
@@ -93,7 +93,7 @@ pub struct QuarantineEntry {
     pub quarantined_at: u64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AgentEvent {
     #[serde(rename = "type")]
     pub kind: String,
@@ -123,7 +123,7 @@ pub struct AgentEvent {
     pub timestamp: u64,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AgentConfigView {
     pub auto_quarantine: bool,
     pub policy_strict: bool,
@@ -132,7 +132,7 @@ pub struct AgentConfigView {
     pub feeds: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveScanProgress {
     pub job_id: String,
     pub scanned: u64,
@@ -140,7 +140,7 @@ pub struct ActiveScanProgress {
     pub current: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentSnapshot {
     pub connected: bool,
     pub error: Option<String>,
@@ -149,6 +149,37 @@ pub struct AgentSnapshot {
     pub events: Vec<AgentEvent>,
     pub config: AgentConfigView,
     pub active_scan: Option<ActiveScanProgress>,
+}
+
+impl AgentSnapshot {
+    /// True when two snapshots render identically in the UI (avoiding redundant GPU repaints
+    /// when only sub-minute `uptime_s` changed).
+    pub fn visibly_eq(&self, other: &Self) -> bool {
+        self.connected == other.connected
+            && self.error == other.error
+            && self.quarantine == other.quarantine
+            && self.events == other.events
+            && self.config == other.config
+            && self.active_scan == other.active_scan
+            && self.status.status == other.status.status
+            && self.status.version == other.status.version
+            && format_uptime(self.status.uptime_s) == format_uptime(other.status.uptime_s)
+            && self.status.scanner_url == other.status.scanner_url
+            && self.status.scanner_healthy == other.status.scanner_healthy
+            && self.status.sandbox == other.status.sandbox
+            && self.status.db_version == other.status.db_version
+            && self.status.signatures == other.status.signatures
+            && self.status.rule_count == other.status.rule_count
+            && self.status.hash_count == other.status.hash_count
+            && self.status.db_bytes == other.status.db_bytes
+            && self.status.watching == other.status.watching
+            && self.status.auto_quarantine == other.status.auto_quarantine
+            && self.status.policy_strict == other.status.policy_strict
+            && self.status.files_scanned == other.status.files_scanned
+            && self.status.threats_detected == other.status.threats_detected
+            && self.status.quarantine_count == other.status.quarantine_count
+            && self.status.updating == other.status.updating
+    }
 }
 
 impl Default for AgentSnapshot {
@@ -230,6 +261,7 @@ pub struct AgentClient {
     base_url: String,
     api_key: Option<String>,
     http: ureq::Agent,
+    sse_http: ureq::Agent,
 }
 
 impl AgentClient {
@@ -239,10 +271,17 @@ impl AgentClient {
             .http_status_as_error(false)
             .build()
             .into();
+        let sse_http: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_recv_body(Some(Duration::from_secs(45)))
+            .http_status_as_error(false)
+            .build()
+            .into();
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
             http,
+            sse_http,
         }
     }
 
@@ -303,20 +342,44 @@ impl AgentClient {
 
     pub fn fetch_snapshot(&self, prev_scan: Option<ActiveScanProgress>) -> AgentSnapshot {
         match self.get_json::<AgentStatus>("/agent/status") {
+            Ok(status) => self.complete_snapshot(status, prev_scan),
+            Err(e) => AgentSnapshot {
+                connected: false,
+                error: Some(format!("{e:#}")),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Lightweight background sync: hits only `/agent/status` when summary counters & config flags
+    /// are unchanged, falling back to a full 4-endpoint fetch only on state transitions.
+    pub fn fetch_light_sync(&self, prev: &AgentSnapshot) -> AgentSnapshot {
+        match self.get_json::<AgentStatus>("/agent/status") {
             Ok(status) => {
-                let quarantine = self.get_json("/agent/quarantine").unwrap_or_default();
-                let mut events: Vec<AgentEvent> =
-                    self.get_json("/agent/events/recent").unwrap_or_default();
-                events.reverse();
-                let config = self.get_json("/agent/config").unwrap_or_default();
-                AgentSnapshot {
-                    connected: true,
-                    error: None,
-                    status,
-                    quarantine,
-                    events,
-                    config,
-                    active_scan: prev_scan,
+                let summary_unchanged = prev.connected
+                    && prev.status.quarantine_count == status.quarantine_count
+                    && prev.status.files_scanned == status.files_scanned
+                    && prev.status.threats_detected == status.threats_detected
+                    && prev.status.auto_quarantine == status.auto_quarantine
+                    && prev.status.policy_strict == status.policy_strict
+                    && prev.status.watching == status.watching
+                    && prev.status.updating == status.updating
+                    && prev.status.signatures == status.signatures
+                    && prev.status.db_version == status.db_version
+                    && prev.status.scanner_healthy == status.scanner_healthy
+                    && prev.status.sandbox == status.sandbox;
+                if summary_unchanged {
+                    AgentSnapshot {
+                        connected: true,
+                        error: None,
+                        status,
+                        quarantine: prev.quarantine.clone(),
+                        events: prev.events.clone(),
+                        config: prev.config.clone(),
+                        active_scan: prev.active_scan.clone(),
+                    }
+                } else {
+                    self.complete_snapshot(status, prev.active_scan.clone())
                 }
             }
             Err(e) => AgentSnapshot {
@@ -327,16 +390,34 @@ impl AgentClient {
         }
     }
 
+    fn complete_snapshot(
+        &self,
+        status: AgentStatus,
+        prev_scan: Option<ActiveScanProgress>,
+    ) -> AgentSnapshot {
+        let quarantine = self.get_json("/agent/quarantine").unwrap_or_default();
+        let mut events: Vec<AgentEvent> =
+            self.get_json("/agent/events/recent").unwrap_or_default();
+        events.reverse();
+        let config = self.get_json("/agent/config").unwrap_or_default();
+        AgentSnapshot {
+            connected: true,
+            error: None,
+            status,
+            quarantine,
+            events,
+            config,
+            active_scan: prev_scan,
+        }
+    }
+
     /// Blocking SSE reader loop for `GET /agent/events` (run on a dedicated background thread).
     pub fn stream_events_once<F: FnMut(AgentEvent)>(&self, mut on_event: F) -> Result<()> {
-        let sse_http: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_recv_body(Some(Duration::from_secs(45)))
-            .http_status_as_error(false)
-            .build()
-            .into();
         let url = format!("{}/agent/events", self.base_url);
-        let mut req = sse_http.get(&url).header("Accept", "text/event-stream");
+        let mut req = self
+            .sse_http
+            .get(&url)
+            .header("Accept", "text/event-stream");
         if let Some(k) = &self.api_key {
             req = req.header("X-API-Key", k);
         }

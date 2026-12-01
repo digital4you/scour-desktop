@@ -4,9 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "GPU-accelerated desktop security console for scour (built with GPUI)"
+repository = "https://github.com/digital4you/scour-desktop"
+readme = "README.md"
 
 [features]
-default = ["wayland"]
+default = ["wayland", "x11"]
 wayland = ["gpui_platform/wayland"]
 x11 = ["gpui_platform/x11"]
 
@@ -17,3 +19,27 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0c
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[package.metadata.deb]
+maintainer = "digital4you <https://github.com/digital4you/scour-desktop>"
+copyright = "2026, digital4you"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+GPU-accelerated desktop security console for scour, built with GPUI. \
+Connects over localhost HTTP/SSE to a local scour agent for real-time \
+threat monitoring, on-demand scanning, quarantine management, and feed control."""
+depends = "$auto"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/scour-desktop", "usr/bin/scour-desktop", "755"],
+    ["assets/scour-desktop.desktop", "usr/share/applications/scour-desktop.desktop", "644"],
+    ["assets/scour-desktop.svg", "usr/share/icons/hicolor/scalable/apps/scour-desktop.svg", "644"],
+    ["README.md", "usr/share/doc/scour-desktop/README.md", "644"],
+]

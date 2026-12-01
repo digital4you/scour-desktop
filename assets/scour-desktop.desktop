@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Scour
+GenericName=Security Console
+Comment=Real-time malware protection and quarantine console for scour
+Exec=scour-desktop
+Icon=scour-desktop
+Terminal=false
+Categories=System;Security;Utility;
+Keywords=antivirus;malware;security;scanner;quarantine;scour;
+StartupWMClass=scour-desktop
+StartupNotify=true
