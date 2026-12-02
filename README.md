@@ -13,8 +13,10 @@ GPU-accelerated desktop security console for [`scour`](https://github.com/digita
 `scour-desktop` is intentionally a **thin, unprivileged UI** split into its own repository so `scour` stays a lean, zero-C-dep scanning engine for servers and `FROM scratch` containers:
 
 ```text
-scour-desktop (GPUI) ──HTTP/SSE localhost──▶ scour agent (watcher + quarantine) ──POST /scan──▶ scour serve (Landlock sandbox)
+scour-desktop (GPUI) ──HTTP/SSE (UDS on Linux / loopback)──▶ scour agent (watcher + quarantine) ──POST /scan──▶ scour serve (Landlock sandbox)
 ```
+
+On Linux, `scour-desktop` and `scour agent` communicate by default over a private per-user Unix domain socket (`$XDG_RUNTIME_DIR/scour/agent.sock`, mode `0600`) for kernel-enforced local access control with zero open TCP ports. Loopback HTTP (`http://127.0.0.1:8081`) remains supported for Windows, remote agents, and explicit `SCOUR_AGENT_URL`.
 
 ## Features
 
@@ -28,30 +30,34 @@ scour-desktop (GPUI) ──HTTP/SSE localhost──▶ scour agent (watcher + qu
 
 Download the latest package from [GitHub Releases](https://github.com/digital4you/scour-desktop/releases):
 
-- **Ubuntu / Debian (`.deb`, recommended)**:
+- **Ubuntu / Debian (`.deb`, recommended — complete all-in-one package)**:
   ```sh
   sudo apt install ./scour-desktop_*_amd64.deb
   ```
-  Installs `/usr/bin/scour-desktop`, the application launcher, and the scalable dock icon automatically.
-- **Other Linux distros (`.AppImage`)**:
+  Installs `/usr/bin/scour-desktop`, the bundled scanning engine at `/usr/libexec/scour-desktop/scour` (no conflict with standalone `scour` CLI installs), the `systemd --user` background service (`scour-agent.service`), the application launcher, and the scalable dock icon. On first launch, `scour agent` automatically downloads initial signature feeds into `~/.local/share/scour/`.
+- **Other Linux distros (`.AppImage`, complete bundle)**:
   ```sh
   chmod +x scour-desktop-*-x86_64.AppImage
   ./scour-desktop-*-x86_64.AppImage
   ```
-- **Windows (`.zip`)**: extract `scour-desktop.exe` and run it alongside `scour agent`.
+  Bundles `scour` alongside `scour-desktop` and automatically attaches to a running agent or starts a local background agent on first launch.
+- **Windows (`.zip`, complete bundle)**: extract `scour-desktop.exe` and `scour.exe` together and run `scour-desktop.exe`.
 
 ## Quick Start
 
-1. Download signature feeds and start `scour agent` (which automatically spawns a sandboxed `scour serve` worker):
-   ```sh
-   scour update --feeds clamav,eset,yara-forge --feeds-dir ./feeds -o ./sigs.scdb
-   scour agent --db ./sigs.scdb --watch ~/Downloads --listen 127.0.0.1:8081
-   ```
-2. Launch `scour-desktop` (from your app launcher or terminal):
-   ```sh
-   scour-desktop
-   # Optional: SCOUR_AGENT_URL=http://127.0.0.1:8081 SCOUR_AGENT_API_KEY=...
-   ```
+After installing the `.deb` (or running the `.AppImage` / Windows `.zip`), just launch **Scour** from your app launcher or terminal:
+
+```sh
+scour-desktop
+```
+
+- If a `scour agent` is **already running** (on `$XDG_RUNTIME_DIR/scour/agent.sock` or `127.0.0.1:8081`), `scour-desktop` attaches to it automatically without spawning a duplicate.
+- If no agent is running, `scour-desktop` starts the `scour-agent` user service (or the bundled `scour` binary), initializes `~/.local/share/scour/sigs.scdb`, and downloads initial signature feeds in the background.
+- To connect to a custom or remote agent (disables local auto-start):
+  ```sh
+  SCOUR_AGENT_URL=http://127.0.0.1:8081 SCOUR_AGENT_API_KEY=... scour-desktop
+  # Or disable auto-start explicitly: SCOUR_NO_AUTOSTART=1 scour-desktop
+  ```
 
 ### Keyboard Shortcuts
 

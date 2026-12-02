@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|purge)
+        if command -v systemctl >/dev/null 2>&1; then
+            if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+                USER_UID="$(id -u "$SUDO_USER" 2>/dev/null || true)"
+                if [ -n "$USER_UID" ] && [ -S "/run/user/$USER_UID/bus" ]; then
+                    runuser -u "$SUDO_USER" -- env \
+                        XDG_RUNTIME_DIR="/run/user/$USER_UID" \
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_UID/bus" \
+                        systemctl --user stop scour-agent.service \
+                        >/dev/null 2>&1 || true
+                fi
+            fi
+            systemctl --global disable scour-agent.service >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0

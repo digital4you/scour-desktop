@@ -1,6 +1,6 @@
 [package]
 name = "scour-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "GPU-accelerated desktop security console for scour (built with GPUI)"
@@ -31,14 +31,19 @@ maintainer = "digital4you <https://github.com/digital4you/scour-desktop>"
 copyright = "2026, digital4you"
 license-file = ["LICENSE", "0"]
 extended-description = """\
-GPU-accelerated desktop security console for scour, built with GPUI. \
-Connects over localhost HTTP/SSE to a local scour agent for real-time \
-threat monitoring, on-demand scanning, quarantine management, and feed control."""
+Complete GPU-accelerated desktop security suite for scour (built with GPUI). \
+Bundles the Landlock-sandboxed scour scanning engine and a background systemd \
+user agent communicating over a private per-user Unix domain socket for \
+real-time threat monitoring, on-demand scanning, quarantine management, and \
+multi-feed signature updates."""
 depends = "$auto"
 section = "utils"
 priority = "optional"
+maintainer-scripts = "assets/debian"
 assets = [
     ["target/release/scour-desktop", "usr/bin/scour-desktop", "755"],
+    ["target/scour/scour", "usr/libexec/scour-desktop/scour", "755"],
+    ["assets/scour-agent.service", "usr/lib/systemd/user/scour-agent.service", "644"],
     ["assets/scour-desktop.desktop", "usr/share/applications/scour-desktop.desktop", "644"],
     ["assets/scour-desktop.svg", "usr/share/icons/hicolor/scalable/apps/scour-desktop.svg", "644"],
     ["README.md", "usr/share/doc/scour-desktop/README.md", "644"],

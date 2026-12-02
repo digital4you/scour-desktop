@@ -252,7 +252,12 @@ impl Focusable for ScourApp {
 }
 
 impl ScourApp {
-    fn new(client: AgentClient, initial_tab: Tab, cx: &mut Context<Self>) -> Self {
+    fn new(
+        client: AgentClient,
+        allow_autostart: bool,
+        initial_tab: Tab,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let init_snap = Arc::new(AgentSnapshot::default());
         let shared = Arc::new(SharedState {
             snapshot: Mutex::new(Arc::clone(&init_snap)),
@@ -261,11 +266,31 @@ impl ScourApp {
             wake: WakeSignal::new(),
         });
 
-        // Initial snapshot off the UI thread
+        // Initial snapshot off the UI thread; if unreachable and local, start the local agent
+        // automatically (never spawning a second instance if an agent is already running).
         {
             let init_client = client.clone();
             let init_shared = Arc::clone(&shared);
-            std::thread::spawn(move || init_shared.refresh(&init_client));
+            std::thread::spawn(move || {
+                init_shared.refresh(&init_client);
+                if !init_shared.snapshot().connected
+                    && allow_autostart
+                    && init_client.endpoint().is_local()
+                {
+                    if let Ok(msg) = api::start_local_agent(init_client.endpoint()) {
+                        init_shared.set_banner(true, msg);
+                        for _ in 0..20 {
+                            std::thread::sleep(Duration::from_millis(300));
+                            init_shared.refresh(&init_client);
+                            if init_shared.snapshot().connected {
+                                init_shared.clear_banner();
+                                init_shared.wake.notify();
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
         }
 
         // Background SSE listener for instant detections, progress, and updates
@@ -967,6 +992,111 @@ impl ScourApp {
 
     fn render_overview(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
         if !snap.connected {
+            let listen_hint = self.client.endpoint().listen_arg();
+            let can_start_local =
+                self.client.endpoint().is_local() && api::find_local_scour_binary().is_some();
+            let mut actions = div().flex().items_center().gap(px(10.));
+            if can_start_local {
+                actions = actions.child(
+                    div()
+                        .id("btn-start-local-agent")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .px(px(14.))
+                        .py(px(7.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .bg(rgb(ACCENT_SAFE))
+                        .hover(|s| s.bg(rgb(ACCENT_SAFE_HOVER)))
+                        .text_color(rgb(INK_ON_SAFE))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .on_click(cx.listener(|this, _, _, _| {
+                            let client = this.client.clone();
+                            let shared = this.shared.clone();
+                            std::thread::spawn(move || {
+                                match api::start_local_agent(client.endpoint()) {
+                                    Ok(msg) => {
+                                        shared.set_banner(true, msg);
+                                        for _ in 0..20 {
+                                            std::thread::sleep(Duration::from_millis(300));
+                                            shared.refresh(&client);
+                                            if shared.snapshot().connected {
+                                                shared.clear_banner();
+                                                shared.wake.notify();
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        shared.set_banner(
+                                            false,
+                                            format!("Could not start local agent: {e:#}"),
+                                        );
+                                    }
+                                }
+                            });
+                        }))
+                        .child(icon(icons::PLAY, 13., INK_ON_SAFE))
+                        .child("Start Local Agent"),
+                );
+            }
+            actions = actions.child(
+                div()
+                    .id("btn-retry")
+                    .w(px(124.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .bg(rgb(if can_start_local {
+                        BG_RAISED
+                    } else {
+                        ACCENT_SAFE
+                    }))
+                    .hover(|s| {
+                        s.bg(rgb(if can_start_local {
+                            BG_HOVER
+                        } else {
+                            ACCENT_SAFE_HOVER
+                        }))
+                    })
+                    .border_1()
+                    .border_color(rgb(if can_start_local {
+                        BORDER_STRONG
+                    } else {
+                        ACCENT_SAFE
+                    }))
+                    .text_color(rgb(if can_start_local {
+                        TEXT_PRIMARY
+                    } else {
+                        INK_ON_SAFE
+                    }))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let client = this.client.clone();
+                        let shared = this.shared.clone();
+                        std::thread::spawn(move || shared.refresh(&client));
+                    }))
+                    .child(icon(
+                        icons::REFRESH,
+                        13.,
+                        if can_start_local {
+                            TEXT_PRIMARY
+                        } else {
+                            INK_ON_SAFE
+                        },
+                    ))
+                    .child("Reconnect"),
+            );
+
             return div()
                 .flex()
                 .flex_col()
@@ -1006,48 +1136,32 @@ impl ScourApp {
                         .border_color(rgb(BORDER_SUBTLE))
                         .text_xs()
                         .text_color(rgb(ACCENT_SAFE))
-                        .child(
-                            "scour agent --db ./sigs.scdb --watch ~/Downloads --listen 127.0.0.1:8081",
-                        ),
+                        .child(format!(
+                            "scour agent --db ~/.local/share/scour/sigs.scdb --watch ~/Downloads --listen {listen_hint}"
+                        )),
                 )
-                .child(
-                    div()
-                        .id("btn-retry")
-                        .w(px(124.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .px(px(12.))
-                        .py(px(7.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .bg(rgb(ACCENT_SAFE))
-                        .hover(|s| s.bg(rgb(ACCENT_SAFE_HOVER)))
-                        .text_color(rgb(INK_ON_SAFE))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            let client = this.client.clone();
-                            let shared = this.shared.clone();
-                            std::thread::spawn(move || shared.refresh(&client));
-                        }))
-                        .child(icon(icons::REFRESH, 13., INK_ON_SAFE))
-                        .child("Reconnect"),
-                );
+                .child(actions);
         }
 
         let has_q = snap.status.quarantine_count > 0;
+        let bootstrapping = snap.status.updating && snap.status.signatures == 0;
         let (posture_bg, posture_border, posture_accent, posture_icon) = if has_q {
             (BG_ALERT_TINT, BORDER_ALERT, ACCENT_ALERT, icons::SHIELD_ALERT)
+        } else if bootstrapping {
+            (BG_WARN_TINT, BORDER_WARN, ACCENT_WARN, icons::REFRESH)
         } else {
             (BG_SAFE_TINT, BORDER_SAFE, ACCENT_SAFE, icons::SHIELD_CHECK)
         };
 
-        let posture_title = match snap.status.quarantine_count {
-            0 => "Real-time protection active".to_string(),
-            1 => "1 threat isolated in quarantine".to_string(),
-            n => format!("{n} threats isolated in quarantine"),
+        let posture_title = if has_q {
+            match snap.status.quarantine_count {
+                1 => "1 threat isolated in quarantine".to_string(),
+                n => format!("{n} threats isolated in quarantine"),
+            }
+        } else if bootstrapping {
+            "Downloading initial signature feeds...".to_string()
+        } else {
+            "Real-time protection active".to_string()
         };
 
         let sandbox_part = if snap.status.sandbox.starts_with("landlock") {
@@ -1069,6 +1183,8 @@ impl ScourApp {
             } else {
                 format!("{} signatures", format_count(snap.status.signatures))
             }
+        } else if bootstrapping {
+            "Building initial signature database in background".to_string()
         } else if !snap.status.db_version.is_empty() && snap.status.db_version != "0" {
             format!("DB v{}", snap.status.db_version)
         } else if !snap.config.feeds.is_empty() {
@@ -2897,11 +3013,10 @@ fn parse_initial_tab() -> Tab {
 }
 
 fn main() {
-    let agent_url = std::env::var("SCOUR_AGENT_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
     let api_key = std::env::var("SCOUR_AGENT_API_KEY").ok();
     let initial_tab = parse_initial_tab();
-    let client = AgentClient::new(agent_url, api_key);
+    let (client, is_explicit_url) = AgentClient::resolve_default(api_key);
+    let allow_autostart = !is_explicit_url && std::env::var("SCOUR_NO_AUTOSTART").is_err();
 
     gpui_platform::application()
         .with_assets(icons::EmbeddedAssets)
@@ -2951,7 +3066,7 @@ fn main() {
                     cx.notify();
                 })
                 .detach();
-                ScourApp::new(c, initial_tab, cx)
+                ScourApp::new(c, allow_autostart, initial_tab, cx)
             });
             let fh = view.read(cx).focus_handle.clone();
             window.focus(&fh, cx);

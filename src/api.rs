@@ -1,10 +1,13 @@
 #![allow(dead_code)]
-//! Strongly-typed HTTP + SSE client for the local `scour agent` Control API (`127.0.0.1:8081`).
+//! Strongly-typed HTTP + SSE client for the local `scour agent` Control API
+//! (Unix domain socket `$XDG_RUNTIME_DIR/scour/agent.sock` on Linux, or loopback HTTP).
 //! The GPUI desktop app stays completely unprivileged and never parses untrusted files itself.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug)]
@@ -256,9 +259,376 @@ pub fn format_uptime(secs: u64) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentEndpoint {
+    Http(String),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
+impl AgentEndpoint {
+    pub fn parse(raw: &str) -> Self {
+        let s = raw.trim();
+        #[cfg(unix)]
+        {
+            if let Some(p) = s.strip_prefix("unix://")
+                && !p.is_empty()
+            {
+                return Self::Unix(PathBuf::from(p));
+            }
+            if let Some(p) = s.strip_prefix("unix:")
+                && !p.is_empty()
+            {
+                return Self::Unix(PathBuf::from(p));
+            }
+            if s.starts_with('/') {
+                return Self::Unix(PathBuf::from(s));
+            }
+        }
+        Self::Http(s.trim_end_matches('/').to_string())
+    }
+
+    pub fn display_url(&self) -> String {
+        match self {
+            Self::Http(u) => u.clone(),
+            #[cfg(unix)]
+            Self::Unix(p) => format!("unix://{}", p.display()),
+        }
+    }
+
+    pub fn listen_arg(&self) -> String {
+        match self {
+            Self::Http(u) => u
+                .strip_prefix("http://")
+                .or_else(|| u.strip_prefix("https://"))
+                .unwrap_or(u)
+                .to_string(),
+            #[cfg(unix)]
+            Self::Unix(p) => format!("unix://{}", p.display()),
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(_) => true,
+            Self::Http(u) => {
+                let host = u
+                    .strip_prefix("http://")
+                    .or_else(|| u.strip_prefix("https://"))
+                    .unwrap_or(u)
+                    .split('/')
+                    .next()
+                    .unwrap_or("");
+                host.starts_with("127.0.0.1:")
+                    || host == "127.0.0.1"
+                    || host.starts_with("localhost:")
+                    || host == "localhost"
+                    || host.starts_with("[::1]:")
+                    || host == "[::1]"
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+pub fn default_unix_socket_path() -> PathBuf {
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
+        && !rt.trim().is_empty()
+    {
+        return PathBuf::from(rt).join("scour").join("agent.sock");
+    }
+    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+    std::env::temp_dir()
+        .join(format!("scour-{user}"))
+        .join("agent.sock")
+}
+
+pub fn default_data_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("scour");
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".local/share/scour");
+        }
+        PathBuf::from("./scour-data")
+    }
+    #[cfg(not(unix))]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA")
+            && !local.trim().is_empty()
+        {
+            return PathBuf::from(local).join("scour");
+        }
+        if let Ok(home) = std::env::var("USERPROFILE")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".scour");
+        }
+        PathBuf::from("./scour-data")
+    }
+}
+
+fn default_downloads_dir() -> Option<PathBuf> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()?;
+    let dl = PathBuf::from(home).join("Downloads");
+    if dl.is_dir() { Some(dl) } else { None }
+}
+
+/// Locate a local `scour` engine binary:
+/// 1. `SCOUR_BIN` environment override
+/// 2. Sibling of `scour-desktop` (AppImage, portable tarball, Windows zip)
+/// 3. `/usr/libexec/scour-desktop/scour` (Debian package)
+/// 4. `scour` / `scour.exe` on `PATH`
+pub fn find_local_scour_binary() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SCOUR_BIN")
+        && !p.trim().is_empty()
+    {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let bin_name = if cfg!(windows) { "scour.exe" } else { "scour" };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    #[cfg(unix)]
+    {
+        let libexec = PathBuf::from("/usr/libexec/scour-desktop/scour");
+        if libexec.is_file() {
+            return Some(libexec);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn try_start_systemd_user_service() -> bool {
+    let unit_installed = Path::new("/usr/lib/systemd/user/scour-agent.service").is_file()
+        || std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join(".config/systemd/user/scour-agent.service").is_file())
+            .unwrap_or(false);
+    if !unit_installed {
+        return false;
+    }
+    Command::new("systemctl")
+        .args(["--user", "start", "scour-agent.service"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Start a local `scour agent` in the background (via `systemd --user` when installed on Linux,
+/// otherwise by spawning the bundled `scour` binary detached).
+pub fn start_local_agent(endpoint: &AgentEndpoint) -> Result<String> {
+    if !endpoint.is_local() {
+        bail!("refusing to auto-start a remote agent endpoint");
+    }
+
+    #[cfg(target_os = "linux")]
+    if let AgentEndpoint::Unix(p) = endpoint
+        && *p == default_unix_socket_path()
+        && try_start_systemd_user_service()
+    {
+        return Ok("Started scour-agent user service".into());
+    }
+
+    let bin = find_local_scour_binary()
+        .context("scour binary not found (expected sibling, /usr/libexec/scour-desktop/scour, or PATH)")?;
+    let data_dir = default_data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+
+    let mut cmd = Command::new(&bin);
+    cmd.arg("agent")
+        .args(["--listen", &endpoint.listen_arg()])
+        .arg("--db")
+        .arg(data_dir.join("sigs.scdb"))
+        .arg("--feeds-dir")
+        .arg(data_dir.join("feeds"))
+        .arg("--quarantine-dir")
+        .arg(data_dir.join("quarantine"))
+        .args(["--feeds", "clamav,eset,yara-forge"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    if let Some(dl) = default_downloads_dir() {
+        cmd.arg("--watch").arg(dl);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    cmd.spawn()
+        .with_context(|| format!("spawning {}", bin.display()))?;
+    Ok(format!("Started local scour agent ({})", endpoint.display_url()))
+}
+
+#[cfg(unix)]
+fn unix_http_request(
+    sock: &Path,
+    method: &str,
+    path: &str,
+    api_key: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String)> {
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(sock)
+        .with_context(|| format!("connecting to unix://{}", sock.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+    if let Some(k) = api_key {
+        req.push_str(&format!("X-API-Key: {k}\r\n"));
+    }
+    if let Some(b) = body {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", b.len()));
+        req.push_str("\r\n");
+        req.push_str(b);
+    } else {
+        req.push_str("\r\n");
+    }
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    if reader.read_line(&mut status_line)? == 0 {
+        bail!("empty HTTP response from unix://{}", sock.display());
+    }
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .with_context(|| format!("invalid HTTP status line: {}", status_line.trim()))?;
+
+    let mut content_len: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_len = v.trim().parse().ok();
+        }
+    }
+
+    let body_str = if let Some(len) = content_len {
+        let mut buf = vec![0u8; len];
+        reader.read_exact(&mut buf)?;
+        String::from_utf8_lossy(&buf).into_owned()
+    } else {
+        let mut s = String::new();
+        reader.read_to_string(&mut s)?;
+        s
+    };
+
+    Ok((status, body_str))
+}
+
+#[cfg(unix)]
+fn unix_stream_events_once<F: FnMut(AgentEvent)>(
+    sock: &Path,
+    api_key: Option<&str>,
+    mut on_event: F,
+) -> Result<()> {
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(sock)
+        .with_context(|| format!("SSE connecting to unix://{}", sock.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(45)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+
+    let mut req = String::from(
+        "GET /agent/events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nConnection: keep-alive\r\n",
+    );
+    if let Some(k) = api_key {
+        req.push_str(&format!("X-API-Key: {k}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    if reader.read_line(&mut status_line)? == 0 {
+        bail!("empty SSE response");
+    }
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if status != 200 {
+        bail!("SSE HTTP {status}");
+    }
+    loop {
+        let mut hdr = String::new();
+        if reader.read_line(&mut hdr)? == 0 {
+            return Ok(());
+        }
+        if hdr.trim_end_matches(['\r', '\n']).is_empty() {
+            break;
+        }
+    }
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if let Some(payload) = line.trim().strip_prefix("data:")
+            && let Ok(ev) = serde_json::from_str::<AgentEvent>(payload.trim())
+        {
+            on_event(ev);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AgentClient {
-    base_url: String,
+    endpoint: AgentEndpoint,
+    display_url: String,
     api_key: Option<String>,
     http: ureq::Agent,
     sse_http: ureq::Agent,
@@ -266,6 +636,8 @@ pub struct AgentClient {
 
 impl AgentClient {
     pub fn new(base_url: String, api_key: Option<String>) -> Self {
+        let endpoint = AgentEndpoint::parse(&base_url);
+        let display_url = endpoint.display_url();
         let http: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .http_status_as_error(false)
@@ -278,44 +650,122 @@ impl AgentClient {
             .build()
             .into();
         Self {
-            base_url: base_url.trim_end_matches('/').to_string(),
+            endpoint,
+            display_url,
             api_key,
             http,
             sse_http,
         }
     }
 
+    /// Resolve the active agent endpoint:
+    /// - Honors explicit `SCOUR_AGENT_URL` if set.
+    /// - On Unix without `SCOUR_AGENT_URL`: prefers a live default UDS agent, otherwise attaches
+    ///   to an already-running loopback TCP agent (`127.0.0.1:8081`) if present, otherwise defaults
+    ///   to the user's UDS socket (`$XDG_RUNTIME_DIR/scour/agent.sock`).
+    /// - On Windows: defaults to `http://127.0.0.1:8081`.
+    pub fn resolve_default(api_key: Option<String>) -> (Self, bool) {
+        if let Ok(url) = std::env::var("SCOUR_AGENT_URL")
+            && !url.trim().is_empty()
+        {
+            return (Self::new(url, api_key), true);
+        }
+        #[cfg(unix)]
+        {
+            let sock = default_unix_socket_path();
+            let uds_client = Self::new(format!("unix://{}", sock.display()), api_key.clone());
+            if sock.exists() && uds_client.is_reachable() {
+                return (uds_client, false);
+            }
+            let tcp_client = Self::new("http://127.0.0.1:8081".into(), api_key);
+            if tcp_client.is_reachable() {
+                return (tcp_client, false);
+            }
+            (uds_client, false)
+        }
+        #[cfg(not(unix))]
+        {
+            (Self::new("http://127.0.0.1:8081".into(), api_key), false)
+        }
+    }
+
+    pub fn endpoint(&self) -> &AgentEndpoint {
+        &self.endpoint
+    }
+
     pub fn base_url(&self) -> &str {
-        &self.base_url
+        &self.display_url
+    }
+
+    pub fn is_reachable(&self) -> bool {
+        self.get_json::<AgentStatus>("/agent/status").is_ok()
+    }
+
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String)> {
+        match &self.endpoint {
+            #[cfg(unix)]
+            AgentEndpoint::Unix(sock) => {
+                unix_http_request(sock, method, path, self.api_key.as_deref(), body)
+            }
+            AgentEndpoint::Http(base) => {
+                let url = format!("{base}{path}");
+                let mut resp = match method {
+                    "GET" => {
+                        let mut req = self.http.get(&url);
+                        if let Some(k) = &self.api_key {
+                            req = req.header("X-API-Key", k);
+                        }
+                        req.call().with_context(|| format!("GET {url}"))?
+                    }
+                    "POST" => {
+                        let mut req = self
+                            .http
+                            .post(&url)
+                            .header("Content-Type", "application/json");
+                        if let Some(k) = &self.api_key {
+                            req = req.header("X-API-Key", k);
+                        }
+                        req.send(body.unwrap_or("{}"))
+                            .with_context(|| format!("POST {url}"))?
+                    }
+                    "PATCH" => {
+                        let mut req = self
+                            .http
+                            .patch(&url)
+                            .header("Content-Type", "application/json");
+                        if let Some(k) = &self.api_key {
+                            req = req.header("X-API-Key", k);
+                        }
+                        req.send(body.unwrap_or("{}"))
+                            .with_context(|| format!("PATCH {url}"))?
+                    }
+                    "DELETE" => {
+                        let mut req = self.http.delete(&url);
+                        if let Some(k) = &self.api_key {
+                            req = req.header("X-API-Key", k);
+                        }
+                        req.call().with_context(|| format!("DELETE {url}"))?
+                    }
+                    other => bail!("unsupported HTTP method {other}"),
+                };
+                let status = resp.status().as_u16();
+                let txt = resp.body_mut().read_to_string().unwrap_or_default();
+                Ok((status, txt))
+            }
+        }
     }
 
     fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T> {
-        let url = format!("{}{path}", self.base_url);
-        let mut req = self.http.get(&url);
-        if let Some(k) = &self.api_key {
-            req = req.header("X-API-Key", k);
-        }
-        let mut resp = req.call().with_context(|| format!("GET {url}"))?;
-        let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let (status, body) = self.request("GET", path, None)?;
         if !(200..300).contains(&status) {
             bail!("HTTP {status}: {body}");
         }
-        serde_json::from_str(&body).with_context(|| format!("decoding JSON from {url}"))
+        serde_json::from_str(&body)
+            .with_context(|| format!("decoding JSON from {}{path}", self.display_url))
     }
 
     fn post_json(&self, path: &str, body: &str) -> Result<String> {
-        let url = format!("{}{path}", self.base_url);
-        let mut req = self
-            .http
-            .post(&url)
-            .header("Content-Type", "application/json");
-        if let Some(k) = &self.api_key {
-            req = req.header("X-API-Key", k);
-        }
-        let mut resp = req.send(body).with_context(|| format!("POST {url}"))?;
-        let status = resp.status().as_u16();
-        let txt = resp.body_mut().read_to_string().unwrap_or_default();
+        let (status, txt) = self.request("POST", path, Some(body))?;
         if !(200..300).contains(&status) {
             bail!("HTTP {status}: {txt}");
         }
@@ -323,18 +773,8 @@ impl AgentClient {
     }
 
     fn patch_json(&self, path: &str, body: &str) -> Result<()> {
-        let url = format!("{}{path}", self.base_url);
-        let mut req = self
-            .http
-            .patch(&url)
-            .header("Content-Type", "application/json");
-        if let Some(k) = &self.api_key {
-            req = req.header("X-API-Key", k);
-        }
-        let mut resp = req.send(body).with_context(|| format!("PATCH {url}"))?;
-        let status = resp.status().as_u16();
+        let (status, txt) = self.request("PATCH", path, Some(body))?;
         if !(200..300).contains(&status) {
-            let txt = resp.body_mut().read_to_string().unwrap_or_default();
             bail!("HTTP {status}: {txt}");
         }
         Ok(())
@@ -413,30 +853,38 @@ impl AgentClient {
 
     /// Blocking SSE reader loop for `GET /agent/events` (run on a dedicated background thread).
     pub fn stream_events_once<F: FnMut(AgentEvent)>(&self, mut on_event: F) -> Result<()> {
-        let url = format!("{}/agent/events", self.base_url);
-        let mut req = self
-            .sse_http
-            .get(&url)
-            .header("Accept", "text/event-stream");
-        if let Some(k) = &self.api_key {
-            req = req.header("X-API-Key", k);
-        }
-        let mut resp = req.call().with_context(|| format!("SSE GET {url}"))?;
-        if resp.status().as_u16() != 200 {
-            bail!("SSE HTTP {}", resp.status().as_u16());
-        }
-        let mut reader = BufReader::new(resp.body_mut().as_reader());
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = reader.read_line(&mut line)?;
-            if n == 0 {
-                return Ok(());
+        match &self.endpoint {
+            #[cfg(unix)]
+            AgentEndpoint::Unix(sock) => {
+                unix_stream_events_once(sock, self.api_key.as_deref(), on_event)
             }
-            if let Some(payload) = line.trim().strip_prefix("data:")
-                && let Ok(ev) = serde_json::from_str::<AgentEvent>(payload.trim())
-            {
-                on_event(ev);
+            AgentEndpoint::Http(base) => {
+                let url = format!("{base}/agent/events");
+                let mut req = self
+                    .sse_http
+                    .get(&url)
+                    .header("Accept", "text/event-stream");
+                if let Some(k) = &self.api_key {
+                    req = req.header("X-API-Key", k);
+                }
+                let mut resp = req.call().with_context(|| format!("SSE GET {url}"))?;
+                if resp.status().as_u16() != 200 {
+                    bail!("SSE HTTP {}", resp.status().as_u16());
+                }
+                let mut reader = BufReader::new(resp.body_mut().as_reader());
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line)?;
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    if let Some(payload) = line.trim().strip_prefix("data:")
+                        && let Ok(ev) = serde_json::from_str::<AgentEvent>(payload.trim())
+                    {
+                        on_event(ev);
+                    }
+                }
             }
         }
     }
@@ -447,15 +895,8 @@ impl AgentClient {
     }
 
     pub fn delete_quarantine(&self, id: &str) -> Result<()> {
-        let url = format!("{}/agent/quarantine/{id}", self.base_url);
-        let mut req = self.http.delete(&url);
-        if let Some(k) = &self.api_key {
-            req = req.header("X-API-Key", k);
-        }
-        let mut resp = req.call().with_context(|| format!("DELETE {url}"))?;
-        let status = resp.status().as_u16();
+        let (status, txt) = self.request("DELETE", &format!("/agent/quarantine/{id}"), None)?;
         if !(200..300).contains(&status) {
-            let txt = resp.body_mut().read_to_string().unwrap_or_default();
             bail!("HTTP {status}: {txt}");
         }
         Ok(())
@@ -510,5 +951,79 @@ mod tests {
         let qs: Vec<QuarantineEntry> = serde_json::from_str(q_json).unwrap();
         assert_eq!(qs.len(), 1);
         assert_eq!(qs[0].matches, vec!["Eicar-Test-Signature"]);
+    }
+
+    #[test]
+    fn test_endpoint_parsing() {
+        assert_eq!(
+            AgentEndpoint::parse("http://127.0.0.1:8081/"),
+            AgentEndpoint::Http("http://127.0.0.1:8081".into())
+        );
+        assert!(AgentEndpoint::parse("http://127.0.0.1:8081").is_local());
+        assert!(!AgentEndpoint::parse("http://10.0.0.5:8081").is_local());
+        #[cfg(unix)]
+        {
+            let ep = AgentEndpoint::parse("unix:///run/user/1000/scour/agent.sock");
+            assert_eq!(
+                ep,
+                AgentEndpoint::Unix(PathBuf::from("/run/user/1000/scour/agent.sock"))
+            );
+            assert!(ep.is_local());
+            assert_eq!(ep.listen_arg(), "unix:///run/user/1000/scour/agent.sock");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unix_socket_http_and_sse_roundtrip() {
+        use std::os::unix::net::UnixListener;
+
+        let sock = std::env::temp_dir().join(format!("scour_desktop_uds_{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let sock_clone = sock.clone();
+
+        let srv = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                }
+                if i == 0 {
+                    assert!(req_line.starts_with("GET /agent/status "));
+                    let body = r#"{"status":"ok","version":"0.1.1","uptime_s":5,"scanner_url":"http://127.0.0.1:9","scanner_healthy":true,"sandbox":"landlock-v5(fs)","db_version":"1","watching":[],"auto_quarantine":true,"policy_strict":false,"files_scanned":0,"threats_detected":0,"quarantine_count":0,"updating":false}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    assert!(req_line.starts_with("GET /agent/events "));
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n: heartbeat\n\ndata: {\"type\":\"update_complete\",\"ok\":true,\"timestamp\":1}\n\n";
+                    stream.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let client = AgentClient::new(format!("unix://{}", sock_clone.display()), None);
+        assert!(client.is_reachable());
+
+        let mut events = Vec::new();
+        client
+            .stream_events_once(|ev| events.push(ev))
+            .expect("SSE over UDS");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "update_complete");
+        assert_eq!(events[0].ok, Some(true));
+
+        srv.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
     }
 }

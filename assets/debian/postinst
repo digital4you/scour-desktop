@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --global enable scour-agent.service >/dev/null 2>&1 || true
+
+            # Reload and start/restart for the invoking desktop user if their user session is active
+            if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+                USER_UID="$(id -u "$SUDO_USER" 2>/dev/null || true)"
+                if [ -n "$USER_UID" ] && [ -S "/run/user/$USER_UID/bus" ]; then
+                    runuser -u "$SUDO_USER" -- env \
+                        XDG_RUNTIME_DIR="/run/user/$USER_UID" \
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_UID/bus" \
+                        sh -c 'systemctl --user daemon-reload && (systemctl --user is-active --quiet scour-agent.service && systemctl --user restart scour-agent.service || systemctl --user start scour-agent.service)' \
+                        >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
+        fi
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0
