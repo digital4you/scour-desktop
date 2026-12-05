@@ -9,14 +9,14 @@ on:
       scour_ref:
         description: "digital4you/scour git ref (branch, tag, or commit) to bundle"
         required: false
-        default: "v0.3.0"
+        default: "v0.4.0"
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.3.0' }}
+  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.4.0' }}
 
 jobs:
   linux:
