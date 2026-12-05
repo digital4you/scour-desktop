@@ -35,7 +35,13 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
         id: "yara-forge",
         name: "YARA-Forge Core",
         license: "Mixed OSS",
-        summary: "2,700+ curated low-FP YARA rules (Nextron, Elastic, CISA, Mandiant)",
+        summary: "4,800+ curated low-FP YARA rules (Nextron, Elastic, CISA, Mandiant)",
+    },
+    FeedCatalogItem {
+        id: "yara-forge-extended",
+        name: "YARA-Forge Extended",
+        license: "Mixed OSS",
+        summary: "Broader open-source YARA bundle (~2x Core rules, opt-in, no API key)",
     },
     FeedCatalogItem {
         id: "sanesecurity",
