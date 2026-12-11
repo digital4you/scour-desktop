@@ -66,7 +66,7 @@ modules:
           -DENABLE_UNRAR=OFF \
           -DENABLE_JSON_SHARED=ON \
           -DBYTECODE_RUNTIME=none
-      - cmake --build _build --target freshclam
+      - cmake --build _build --target freshclam-bin
       - install -Dm755 _build/freshclam/freshclam /app/bin/freshclam
       - |
         install -d /app/lib
