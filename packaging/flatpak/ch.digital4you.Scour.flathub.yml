@@ -36,6 +36,7 @@ modules:
     buildsystem: cmake-ninja
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
       - -DBUILD_TESTING=OFF
       - -DBUILD_STATIC_LIBS=OFF
       - -DDISABLE_WERROR=ON
