@@ -1,0 +1,22 @@
+Package: scour-desktop
+Version: 0.5.0
+Architecture: amd64
+Maintainer: digital4you <https://github.com/digital4you/scour-desktop>
+Installed-Size: 43632
+Depends: libc6 (>= 2.39), libxcb1 (>= 1.12), libxkbcommon-x11-0 (>= 0.5.0), libxkbcommon0 (>= 0.5.0)
+Recommends: clamav-freshclam
+Filename: pool/main/s/scour-desktop/scour-desktop_0.5.0_amd64.deb
+Size: 12927032
+MD5sum: 9b4dcae90d50ae3af91eb676ddd6b507
+SHA1: 4e2981a4e6dec2aded7264c08732e82126026c5e
+SHA256: 72fc82ebdc25a939f69fde192e195c29cdcd1ba3adefd1cbba3a716c0b328d43
+Section: utils
+Priority: optional
+Homepage: https://github.com/digital4you/scour-desktop
+Description: GPU-accelerated desktop security console for scour (built with GPUI)
+ Complete GPU-accelerated desktop security suite for scour (built with GPUI).
+ Bundles the Landlock-sandboxed scour scanning engine and a background systemd
+ user agent communicating over a private per-user Unix domain socket for
+ real-time threat monitoring, on-demand scanning, quarantine management, and
+ multi-feed signature updates.
+
