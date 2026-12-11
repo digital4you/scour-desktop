@@ -151,7 +151,7 @@ jobs:
       - name: Install Flatpak & flatpak-builder
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils appstream
+          sudo apt-get install -y flatpak flatpak-builder elfutils appstream librsvg2-common
           appstreamcli validate --no-net packaging/flatpak/ch.digital4you.Scour.metainfo.xml
           flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \

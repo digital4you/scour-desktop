@@ -61,6 +61,12 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
         license: "CC0-1.0",
         summary: "Live malware hashes from abuse.ch (requires ABUSECH_AUTH_KEY)",
     },
+    FeedCatalogItem {
+        id: "ember-ml",
+        name: "EMBER2024 Static ML",
+        license: "Apache-2.0",
+        summary: "6-specialist zero-day GBDT models (Win32, Win64, .NET, ELF, PDF, APK)",
+    },
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -103,6 +109,12 @@ pub struct AgentStatus {
     #[serde(default)]
     pub desktop_notifications: bool,
     #[serde(default)]
+    pub ml_enabled: bool,
+    #[serde(default)]
+    pub ml_loaded: bool,
+    #[serde(default)]
+    pub ml_models: Vec<String>,
+    #[serde(default)]
     pub feed_status: Vec<FeedStatus>,
 }
 
@@ -119,7 +131,7 @@ pub struct QuarantineEntry {
     pub quarantined_at: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct AgentEvent {
     #[serde(rename = "type")]
     pub kind: String,
@@ -137,6 +149,10 @@ pub struct AgentEvent {
     pub matches: Vec<String>,
     #[serde(default)]
     pub quarantine_id: Option<String>,
+    #[serde(default)]
+    pub ml_model: Option<String>,
+    #[serde(default)]
+    pub ml_score: Option<f32>,
     #[serde(default)]
     pub scanned: Option<u64>,
     #[serde(default)]
@@ -159,6 +175,8 @@ pub struct AgentConfigView {
     pub policy_strict: bool,
     #[serde(default = "default_true")]
     pub desktop_notifications: bool,
+    #[serde(default = "default_true")]
+    pub ml_enabled: bool,
     pub watch_paths: Vec<String>,
     pub excludes: Vec<String>,
     pub feeds: Vec<String>,
@@ -170,6 +188,7 @@ impl Default for AgentConfigView {
             auto_quarantine: false,
             policy_strict: false,
             desktop_notifications: true,
+            ml_enabled: true,
             watch_paths: Vec::new(),
             excludes: Vec::new(),
             feeds: Vec::new(),
@@ -185,7 +204,7 @@ pub struct ActiveScanProgress {
     pub current: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentSnapshot {
     pub connected: bool,
     pub error: Option<String>,
@@ -225,6 +244,9 @@ impl AgentSnapshot {
             && self.status.quarantine_count == other.status.quarantine_count
             && self.status.updating == other.status.updating
             && self.status.desktop_notifications == other.status.desktop_notifications
+            && self.status.ml_enabled == other.status.ml_enabled
+            && self.status.ml_loaded == other.status.ml_loaded
+            && self.status.ml_models == other.status.ml_models
             && self.status.feed_status == other.status.feed_status
     }
 }
@@ -1010,6 +1032,11 @@ impl AgentClient {
 
     pub fn patch_notifications(&self, enabled: bool) -> Result<()> {
         let body = serde_json::json!({ "desktop_notifications": enabled }).to_string();
+        self.patch_json("/agent/config", &body)
+    }
+
+    pub fn patch_ml_enabled(&self, enabled: bool) -> Result<()> {
+        let body = serde_json::json!({ "ml_enabled": enabled }).to_string();
         self.patch_json("/agent/config", &body)
     }
 }

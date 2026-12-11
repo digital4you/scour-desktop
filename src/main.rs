@@ -1480,6 +1480,24 @@ impl ScourApp {
                     sig_metric,
                     t.text_primary,
                     t,
+                ))
+                .child(Self::telemetry_cell(
+                    "AI zero-day",
+                    if !snap.config.ml_enabled {
+                        "Off".to_string()
+                    } else if snap.status.ml_loaded {
+                        format!("{} models", snap.status.ml_models.len())
+                    } else {
+                        "Pending".to_string()
+                    },
+                    if !snap.config.ml_enabled {
+                        t.text_muted
+                    } else if snap.status.ml_loaded {
+                        t.accent_safe
+                    } else {
+                        t.accent_warn
+                    },
+                    t,
                 )),
         );
 
@@ -2179,11 +2197,15 @@ impl ScourApp {
                 } else {
                     "Detected"
                 };
+                let ml_note = match (&ev.ml_model, ev.ml_score) {
+                    (Some(m), Some(sc)) => format!(" (AI {:.1}% {m})", sc * 100.0),
+                    _ => String::new(),
+                };
                 (
                     icons::SHIELD_ALERT,
                     t.accent_alert,
                     format!(
-                        "{verb} {} in {}",
+                        "{verb} {}{ml_note} in {}",
                         ev.matches.join(", "),
                         ev.path.as_deref().unwrap_or("unknown")
                     ),
@@ -2388,6 +2410,9 @@ impl ScourApp {
     ) -> impl IntoElement {
         let cur_auto_q = snap.config.auto_quarantine;
         let cur_strict = snap.config.policy_strict;
+        let cur_ml = snap.config.ml_enabled;
+        let ml_loaded = snap.status.ml_loaded;
+        let ml_model_count = snap.status.ml_models.len();
         let cur_feeds = &snap.config.feeds;
         let active_feed_count = FEED_CATALOG
             .iter()
@@ -2540,6 +2565,98 @@ impl ScourApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_desktop_notifications(cx);
                             })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child("AI zero-day detection"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(rgb(if ml_loaded && cur_ml {
+                                                t.bg_safe_tint
+                                            } else {
+                                                t.chip_bg
+                                            }))
+                                            .border_1()
+                                            .border_color(rgb(if ml_loaded && cur_ml {
+                                                t.border_safe
+                                            } else {
+                                                t.border_subtle
+                                            }))
+                                            .text_xs()
+                                            .text_color(rgb(if ml_loaded && cur_ml {
+                                                t.accent_safe
+                                            } else {
+                                                t.text_muted
+                                            }))
+                                            .child(if !cur_ml {
+                                                "Off".to_string()
+                                            } else if ml_loaded {
+                                                format!("{ml_model_count} specialists active")
+                                            } else {
+                                                "Run feed update to download".to_string()
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Pure-Rust EMBER2024 GBDT models (Win32, Win64, .NET, ELF, PDF, APK) score unknown files locally in milliseconds."),
+                            ),
+                    )
+                    .child(
+                        Self::toggle_switch("toggle-ml-zeroday", cur_ml, t).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let next_ml = !cur_ml;
+                                this.apply_optimistic(
+                                    |s| {
+                                        s.config.ml_enabled = next_ml;
+                                        s.status.ml_enabled = next_ml;
+                                    },
+                                    cx,
+                                );
+                                this.spawn_bg_action(
+                                    if next_ml {
+                                        "Enabled AI zero-day detection".into()
+                                    } else {
+                                        "Disabled AI zero-day detection".into()
+                                    },
+                                    move |c| c.patch_ml_enabled(next_ml),
+                                );
+                            },
+                        )),
                     ),
             );
 
