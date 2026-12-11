@@ -1,12 +1,39 @@
-# scour-desktop
+<p align="center">
+  <img src="assets/scour-desktop.svg" width="96" height="96" alt="scour-desktop logo" />
+</p>
 
-[![CI](https://github.com/digital4you/scour-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/digital4you/scour-desktop/actions/workflows/ci.yml)
-[![Release](https://github.com/digital4you/scour-desktop/actions/workflows/release.yml/badge.svg)](https://github.com/digital4you/scour-desktop/actions/workflows/release.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+<h1 align="center">scour-desktop</h1>
 
-GPU-accelerated desktop security console for [`scour`](https://github.com/digital4you/scour), built with Zed's [GPUI](https://gpui.rs).
+<p align="center">
+  GPU-accelerated desktop security console for <a href="https://github.com/digital4you/scour"><code>scour</code></a>, built with Zed's <a href="https://gpui.rs">GPUI</a>.
+</p>
 
-![scour-desktop Overview](assets/screenshot.png)
+<p align="center">
+  <a href="https://github.com/digital4you/scour-desktop/actions/workflows/ci.yml"><img src="https://github.com/digital4you/scour-desktop/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/digital4you/scour-desktop/actions/workflows/release.yml"><img src="https://github.com/digital4you/scour-desktop/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License" /></a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshot-light.png" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot.png" />
+    <img src="assets/screenshot.png" alt="scour-desktop Overview" width="920" />
+  </picture>
+</p>
+
+<details>
+<summary>More screenshots (Dark, Light &amp; Protection / Appearance settings)</summary>
+
+| Elevated Slate (Default Dark) | Daylight Light |
+| :---: | :---: |
+| ![Overview Dark](assets/screenshot.png) | ![Overview Light](assets/screenshot-light.png) |
+
+**Protection, Appearance & Verified Threat-Intelligence Feeds:**
+
+![Protection & Settings](assets/screenshot-protection.png)
+
+</details>
 
 ## Architecture
 
@@ -20,10 +47,11 @@ On Linux, `scour-desktop` and `scour agent` communicate by default over a privat
 
 ## Features
 
-- **Real-time posture & live SSE stream**: instant threat alerts, scan progress, and signature reload notifications with zero idle polling overhead.
+- **Real-time posture & live SSE stream**: instant threat alerts, desktop quarantine notifications (with one-click jump to Quarantine even when the console is closed), scan progress, and signature reload updates with zero idle polling overhead.
 - **On-demand & drag-and-drop scanning**: drop files or folders anywhere onto the window or use the native file/folder picker.
 - **Quarantine vault**: inspect, restore, or permanently delete XOR-masked (`SCQR`) isolated files.
-- **Live watch folders & feed controls**: add/remove watched directories and toggle threat-intelligence feeds on the fly.
+- **Expanded watch folders & verified feeds**: watches `~/Downloads`, `~/Desktop`, `~/.config/autostart`, `~/.config/systemd/user`, `~/.local/bin`, and `/tmp` (with `O_NOFOLLOW` + UID filtering) by default; displays upstream SHA-256 / git-SHA / CVD verification status per feed.
+- **Three built-in themes**: **Elevated Slate** (default dark), **Native Graphite** (matching GNOME/KDE dark), and **Daylight Light**, with **System** appearance following and persisted preferences (`~/.config/scour/desktop.json`).
 - **Native desktop integration**: supports Wayland (with full client-side titlebar, resize edges, and GNOME button layout), X11, and Windows.
 
 ## Installation
@@ -34,7 +62,7 @@ Download the latest package from [GitHub Releases](https://github.com/digital4yo
   ```sh
   sudo apt install ./scour-desktop_*_amd64.deb
   ```
-  Installs `/usr/bin/scour-desktop`, the bundled scanning engine at `/usr/libexec/scour-desktop/scour` (no conflict with standalone `scour` CLI installs), the `systemd --user` background service (`scour-agent.service`), the application launcher, and the scalable dock icon. On first launch, `scour agent` automatically downloads initial signature feeds into `~/.local/share/scour/`.
+  Installs `/usr/bin/scour-desktop`, the bundled scanning engine at `/usr/libexec/scour-desktop/scour` (no conflict with standalone `scour` CLI installs), the hardened `systemd --user` background service (`scour-agent.service`), the application launcher, scalable SVG + hicolor PNG icons, and recommends `clamav-freshclam`. On first launch, `scour agent` automatically downloads and verifies initial signature feeds into `~/.local/share/scour/`.
 - **Other Linux distros (`.AppImage`, complete bundle)**:
   ```sh
   chmod +x scour-desktop-*-x86_64.AppImage
@@ -53,10 +81,11 @@ scour-desktop
 
 - If a `scour agent` is **already running** (on `$XDG_RUNTIME_DIR/scour/agent.sock` or `127.0.0.1:8081`), `scour-desktop` attaches to it automatically without spawning a duplicate.
 - If no agent is running, `scour-desktop` starts the `scour-agent` user service (or the bundled `scour` binary), initializes `~/.local/share/scour/sigs.scdb`, and downloads initial signature feeds in the background.
-- To connect to a custom or remote agent (disables local auto-start):
+- To connect to a custom or remote agent (disables local auto-start) or override the theme:
   ```sh
   SCOUR_AGENT_URL=http://127.0.0.1:8081 SCOUR_AGENT_API_KEY=... scour-desktop
-  # Or disable auto-start explicitly: SCOUR_NO_AUTOSTART=1 scour-desktop
+  # Disable auto-start: SCOUR_NO_AUTOSTART=1 scour-desktop
+  # Override theme:     SCOUR_DESKTOP_THEME=slate|graphite|light|system scour-desktop
   ```
 
 ### Keyboard Shortcuts
@@ -87,7 +116,7 @@ cargo build --release --no-default-features
 
 ## Releases
 
-Pushing a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes `.deb`, `.AppImage`, `.tar.gz`, Windows `.zip`, and `SHA256SUMS.txt` to GitHub Releases.
+Pushing a version tag (e.g. `git tag v0.5.0 && git push origin v0.5.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes `.deb`, `.AppImage`, `.tar.gz`, Windows `.zip`, and `SHA256SUMS.txt` to GitHub Releases.
 
 ## License
 
