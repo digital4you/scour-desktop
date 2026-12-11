@@ -56,13 +56,37 @@ On Linux, `scour-desktop` and `scour agent` communicate by default over a privat
 
 ## Installation
 
-Download the latest package from [GitHub Releases](https://github.com/digital4you/scour-desktop/releases):
+### Ubuntu / Debian via Signed APT Repository (Recommended — Automatic Updates)
 
-- **Ubuntu / Debian (`.deb`, recommended — complete all-in-one package)**:
+```sh
+curl -fsSL https://digital4you.github.io/scour-desktop/scour-archive-keyring.gpg \
+  | sudo tee /usr/share/keyrings/scour-archive-keyring.gpg >/dev/null
+
+cat <<'EOF' | sudo tee /etc/apt/sources.list.d/scour.sources >/dev/null
+Types: deb
+URIs: https://digital4you.github.io/scour-desktop
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/scour-archive-keyring.gpg
+EOF
+
+sudo apt update && sudo apt install scour-desktop
+```
+
+Or download packages directly from [GitHub Releases](https://github.com/digital4you/scour-desktop/releases):
+
+- **Ubuntu / Debian (`.deb` — complete all-in-one package)**:
   ```sh
   sudo apt install ./scour-desktop_*_amd64.deb
   ```
   Installs `/usr/bin/scour-desktop`, the bundled scanning engine at `/usr/libexec/scour-desktop/scour` (no conflict with standalone `scour` CLI installs), the hardened `systemd --user` background service (`scour-agent.service`), the application launcher, scalable SVG + hicolor PNG icons, and recommends `clamav-freshclam`. On first launch, `scour agent` automatically downloads and verifies initial signature feeds into `~/.local/share/scour/`.
+- **Flatpak (`.flatpak` bundle — `ch.digital4you.Scour`, includes built-in `freshclam`)**:
+  ```sh
+  flatpak install --user ./scour-desktop-*-x86_64.flatpak
+  flatpak run ch.digital4you.Scour
+  ```
+  Bundles `scour`, `scour-desktop`, and `freshclam` inside the sandbox (also reuses host `/var/lib/clamav` read-only if present) and requests background autostart via the XDG Background Portal. See [packaging/flatpak/README.md](packaging/flatpak/README.md) for Flathub source builds.
 - **Other Linux distros (`.AppImage`, complete bundle)**:
   ```sh
   chmod +x scour-desktop-*-x86_64.AppImage

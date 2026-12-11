@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/scour"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}/scour"
+mkdir -p "$DATA_DIR" "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR" 2>/dev/null || true
+
+set -- \
+  --listen "unix://${RUNTIME_DIR}/agent.sock" \
+  --db "${DATA_DIR}/sigs.scdb" \
+  --feeds-dir "${DATA_DIR}/feeds" \
+  --quarantine-dir "${DATA_DIR}/quarantine" \
+  --feeds "clamav,eset,yara-forge"
+
+for dir in \
+  "$HOME/Downloads" \
+  "$HOME/Desktop" \
+  "$HOME/.local/bin" \
+  "$HOME/.config/autostart" \
+  "$HOME/.config/systemd/user"
+do
+  if [ -d "$dir" ]; then
+    set -- "$@" --watch "$dir"
+  fi
+done
+
+exec /app/bin/scour agent "$@"

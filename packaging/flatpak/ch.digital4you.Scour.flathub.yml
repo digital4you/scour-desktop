@@ -1,0 +1,125 @@
+# Flathub offline source-build manifest for ch.digital4you.Scour
+# Before submitting a PR to https://github.com/flathub/flathub:
+#   1. Pin `commit:` / `tag:` on both scour and scour-desktop git sources.
+#   2. Generate cargo-sources-scour.json and cargo-sources-desktop.json via flatpak-cargo-generator
+#      (see packaging/flatpak/README.md).
+app-id: ch.digital4you.Scour
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: scour-desktop
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+  - --filesystem=/var/lib/clamav:ro
+  - --filesystem=xdg-run/scour:create
+  - --talk-name=org.freedesktop.Notifications
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - /share/doc
+  - /share/man
+  - "*.a"
+  - "*.la"
+
+modules:
+  - name: json-c
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_TESTING=OFF
+      - -DBUILD_STATIC_LIBS=OFF
+      - -DDISABLE_WERROR=ON
+    sources:
+      - type: archive
+        url: https://github.com/json-c/json-c/releases/download/json-c-0.19-20260627/json-c-0.19-nodoc.tar.gz
+        sha256: 704927172443309a8efeb162060bb215548e1286e5568514007dd2cc35a0a164
+
+  - name: freshclam
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_NET_OFFLINE: "true"
+    build-commands:
+      - |
+        cmake -S . -B _build -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX=/app \
+          -DCMAKE_INSTALL_LIBDIR=lib \
+          -DENABLE_APP=ON \
+          -DENABLE_CLAMONACC=OFF \
+          -DENABLE_MILTER=OFF \
+          -DENABLE_EXAMPLES=OFF \
+          -DENABLE_TESTS=OFF \
+          -DENABLE_DOCS=OFF \
+          -DENABLE_MAN_PAGES=OFF \
+          -DENABLE_SYSTEMD=OFF \
+          -DENABLE_UNRAR=OFF \
+          -DENABLE_JSON_SHARED=ON \
+          -DBYTECODE_RUNTIME=none
+      - cmake --build _build --target freshclam
+      - install -Dm755 _build/freshclam/freshclam /app/bin/freshclam
+      - |
+        install -d /app/lib
+        for lib in \
+          _build/libfreshclam/libfreshclam.so* \
+          _build/libclamav/libclamav.so* \
+          _build/libclammspack/libclammspack.so*
+        do
+          [ -e "$lib" ] && cp -a "$lib" /app/lib/
+        done
+    sources:
+      - type: archive
+        url: https://github.com/Cisco-Talos/clamav/releases/download/clamav-1.5.5/clamav-1.5.5.tar.gz
+        sha256: 90284644e5568732c15fc4f4312fd0f09ac14c14e5b29fba3909d4da4e281b1e
+
+  - name: scour
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/scour/cargo
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --locked --bin scour
+      - install -Dm755 target/release/scour /app/bin/scour
+    sources:
+      - type: git
+        url: https://github.com/digital4you/scour.git
+        tag: v0.5.0
+      - cargo-sources-scour.json
+
+  - name: scour-desktop
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/scour-desktop/cargo
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/scour-desktop /app/bin/scour-desktop
+      - install -Dm755 packaging/flatpak/scour-agent-start /app/bin/scour-agent-start
+      - install -Dm644 packaging/flatpak/ch.digital4you.Scour.desktop /app/share/applications/ch.digital4you.Scour.desktop
+      - install -Dm644 packaging/flatpak/ch.digital4you.Scour.metainfo.xml /app/share/metainfo/ch.digital4you.Scour.metainfo.xml
+      - install -Dm644 assets/scour-desktop.svg /app/share/icons/hicolor/scalable/apps/ch.digital4you.Scour.svg
+      - |
+        for sz in 48 64 128 256 512; do
+          install -Dm644 "assets/icons/scour-desktop-${sz}.png" \
+            "/app/share/icons/hicolor/${sz}x${sz}/apps/ch.digital4you.Scour.png"
+        done
+    sources:
+      - type: git
+        url: https://github.com/digital4you/scour-desktop.git
+        tag: v0.5.0
+      - cargo-sources-desktop.json

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ch.digital4you.Scour</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Scour</name>
+  <summary>Real-time malware protection and quarantine console</summary>
+  <developer id="ch.digital4you">
+    <name>digital4you</name>
+  </developer>
+  <description>
+    <p>
+      Scour is a GPU-accelerated Linux desktop security console powered by the Landlock-sandboxed
+      scour scanning engine. Untrusted files are always parsed inside an isolated worker process
+      while the desktop console stays completely unprivileged.
+    </p>
+    <ul>
+      <li>Real-time folder monitoring with instant desktop quarantine notifications</li>
+      <li>On-demand file and folder scanning with drag-and-drop support</li>
+      <li>Inert XOR-masked (SCQR) quarantine vault with safe restore and permanent delete</li>
+      <li>Multi-feed threat intelligence (ClamAV via bundled freshclam, ESET malware-ioc, YARA-Forge, Sanesecurity, Amnesty Tech) with SHA-256 and commit verification</li>
+      <li>Three built-in themes: Elevated Slate, Native Graphite, and Daylight Light</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">ch.digital4you.Scour.desktop</launchable>
+  <url type="homepage">https://github.com/digital4you/scour-desktop</url>
+  <url type="bugtracker">https://github.com/digital4you/scour-desktop/issues</url>
+  <url type="vcs-browser">https://github.com/digital4you/scour-desktop</url>
+  <categories>
+    <category>System</category>
+    <category>Security</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>antivirus</keyword>
+    <keyword>malware</keyword>
+    <keyword>security</keyword>
+    <keyword>scanner</keyword>
+    <keyword>quarantine</keyword>
+    <keyword>yara</keyword>
+    <keyword>clamav</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Real-time protection overview in Elevated Slate dark theme</caption>
+      <image>https://raw.githubusercontent.com/digital4you/scour-desktop/master/assets/screenshot.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Overview in Daylight Light theme</caption>
+      <image>https://raw.githubusercontent.com/digital4you/scour-desktop/master/assets/screenshot-light.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Protection policy, appearance settings, and verified threat-intelligence feeds</caption>
+      <image>https://raw.githubusercontent.com/digital4you/scour-desktop/master/assets/screenshot-protection.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.5.0" date="2026-12-11">
+      <description>
+        <p>
+          Elevated Slate, Native Graphite, and Daylight Light themes; new vectorized S-Shield icon;
+          desktop quarantine notifications; upstream feed SHA-256/git-SHA integrity verification;
+          and Flatpak bundle with built-in freshclam support.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

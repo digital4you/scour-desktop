@@ -248,6 +248,7 @@ impl ScourApp {
             let init_client = client.clone();
             let init_shared = Arc::clone(&shared);
             std::thread::spawn(move || {
+                api::request_flatpak_background_autostart();
                 init_shared.refresh(&init_client);
                 if !init_shared.snapshot().connected
                     && allow_autostart
@@ -3542,10 +3543,15 @@ fn main() {
             (1080.0, 720.0)
         };
         let win_bounds = Bounds::centered(None, size(px(target_w), px(target_h)), cx);
+        let app_id = if api::is_flatpak() {
+            "ch.digital4you.Scour"
+        } else {
+            "scour-desktop"
+        };
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(win_bounds)),
             window_min_size: Some(size(px(640.0), px(460.0))),
-            app_id: Some("scour-desktop".to_string()),
+            app_id: Some(app_id.to_string()),
             titlebar: Some(TitlebarOptions {
                 title: Some("scour".into()),
                 ..Default::default()

@@ -1037,22 +1037,79 @@ pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
     out
 }
 
+pub fn is_flatpak() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/.flatpak-info").exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// When running inside a Flatpak sandbox, ask the XDG Background Portal to allow
+/// `scour-agent-start` to run in the background and autostart on login.
+pub fn request_flatpak_background_autostart() {
+    #[cfg(target_os = "linux")]
+    if is_flatpak() {
+        let _ = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                "org.freedesktop.portal.Background.RequestBackground",
+                "''",
+                "{'reason': <'Real-time malware protection and quarantine monitoring'>, 'autostart': <true>, 'background': <true>, 'commandline': <['scour-agent-start']>}",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
+
+fn gvariant_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
 /// Emit a best-effort native desktop notification (non-blocking, zero extra C dependencies).
-/// Note: when `scour-desktop` is closed, background notifications must be emitted by `scour agent`.
+/// Note: when `scour-desktop` is closed, background notifications are emitted by `scour agent`.
 pub fn send_desktop_notification(title: &str, body: &str, critical: bool) {
     let safe_title = sanitize_notification_text(title, 120);
     let safe_body = sanitize_notification_text(body, 280);
     #[cfg(target_os = "linux")]
     {
+        let desktop_id = if is_flatpak() {
+            "ch.digital4you.Scour"
+        } else {
+            "scour-desktop"
+        };
+        let icon_arg = format!("--icon={desktop_id}");
+        let hint_arg = format!("string:desktop-entry:{desktop_id}");
         let urgency = if critical { "critical" } else { "normal" };
-        let _ = Command::new("notify-send")
+        let spawned = Command::new("notify-send")
             .args([
                 "--app-name=Scour",
-                "--icon=scour-desktop",
+                &icon_arg,
                 "--urgency",
                 urgency,
                 "--hint",
-                "string:desktop-entry:scour-desktop",
+                &hint_arg,
                 "--",
                 &safe_title,
                 &safe_body,
@@ -1060,7 +1117,38 @@ pub fn send_desktop_notification(title: &str, body: &str, critical: bool) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
+            .spawn()
+            .is_ok();
+        if !spawned {
+            let gv_icon = gvariant_quote(desktop_id);
+            let gv_title = gvariant_quote(&safe_title);
+            let gv_body = gvariant_quote(&safe_body);
+            let urg_byte = if critical { 2 } else { 1 };
+            let gv_hints = format!("{{'urgency': <byte {urg_byte}>, 'desktop-entry': <{gv_icon}>}}");
+            let _ = Command::new("gdbus")
+                .args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.Notifications",
+                    "--object-path",
+                    "/org/freedesktop/Notifications",
+                    "--method",
+                    "org.freedesktop.Notifications.Notify",
+                    "'Scour'",
+                    "0",
+                    &gv_icon,
+                    &gv_title,
+                    &gv_body,
+                    "[]",
+                    &gv_hints,
+                    "0",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {

@@ -1,0 +1,160 @@
+name: Publish Signed APT Repository
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "GitHub Release tag whose .deb assets should be published"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag to publish to APT repo (e.g. v0.5.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apt-repo
+  cancel-in-progress: false
+
+jobs:
+  publish-apt:
+    name: Update signed GitHub Pages APT repo
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install APT repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils gnupg
+
+      - name: Download .deb assets from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p new_debs
+          gh release download "$TAG" -R "${{ github.repository }}" --pattern '*.deb' -D new_debs
+          ls -lh new_debs
+
+      - name: Checkout or initialize gh-pages branch
+        run: |
+          mkdir -p pages
+          cd pages
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth=1 origin gh-pages
+            git checkout -B gh-pages origin/gh-pages
+          else
+            git checkout --orphan gh-pages
+          fi
+
+      - name: Update pool, Packages, Release, and GPG signatures
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APT_GPG_PRIVATE_KEY:-}" ]; then
+            echo "::error::APT_GPG_PRIVATE_KEY secret is not configured"
+            exit 1
+          fi
+
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          chmod 700 "$GNUPGHOME"
+          PASSFILE="$(mktemp)"
+          trap 'rm -rf "$GNUPGHOME" "$PASSFILE"' EXIT
+          chmod 600 "$PASSFILE"
+          printf '%s' "${APT_GPG_PASSPHRASE:-}" > "$PASSFILE"
+
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          FPR="$(gpg --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')"
+
+          cd pages
+          mkdir -p pool/main/s/scour-desktop dists/stable/main/binary-amd64
+          cp -f ../new_debs/*.deb pool/main/s/scour-desktop/
+
+          # Generate Packages index
+          dpkg-scanpackages --multiversion pool/main > dists/stable/main/binary-amd64/Packages
+          gzip -k -f -9 dists/stable/main/binary-amd64/Packages
+
+          # Generate Release file
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="digital4you" \
+            -o APT::FTPArchive::Release::Label="scour" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            -o APT::FTPArchive::Release::Description="Official signed APT repository for scour-desktop" \
+            release dists/stable > dists/stable/Release
+
+          # Sign Release -> InRelease & Release.gpg
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$PASSFILE" \
+            --local-user "$FPR" --digest-algo SHA256 \
+            --clearsign -o dists/stable/InRelease dists/stable/Release
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file "$PASSFILE" \
+            --local-user "$FPR" --digest-algo SHA256 \
+            -abs -o dists/stable/Release.gpg dists/stable/Release
+
+          # Export public signing keyring (binary .gpg + ASCII .asc)
+          gpg --batch --yes --export "$FPR" > scour-archive-keyring.gpg
+          gpg --batch --yes --armor --export "$FPR" > scour-archive-keyring.asc
+
+          # Write human-readable landing page
+          cat <<HTML > index.html
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>scour-desktop — Official APT Repository</title>
+            <style>
+              body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 48px auto; padding: 0 20px; background: #171E27; color: #F1F5FA; line-height: 1.6; }
+              h1 { margin-bottom: 6px; }
+              p { color: #B8C7D9; }
+              pre { background: #1D2530; border: 1px solid #344256; border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 13px; color: #38D2C3; }
+              code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+              a { color: #38D2C3; }
+              .meta { font-size: 13px; color: #8EA0B5; margin-top: 24px; }
+            </style>
+          </head>
+          <body>
+            <h1>scour-desktop APT Repository</h1>
+            <p>Official GPG-signed Debian / Ubuntu repository for <a href="https://github.com/digital4you/scour-desktop">scour-desktop</a>.</p>
+            <pre><code>curl -fsSL https://digital4you.github.io/scour-desktop/scour-archive-keyring.gpg \\
+            | sudo tee /usr/share/keyrings/scour-archive-keyring.gpg &gt;/dev/null
+
+          cat &lt;&lt;'EOF' | sudo tee /etc/apt/sources.list.d/scour.sources &gt;/dev/null
+          Types: deb
+          URIs: https://digital4you.github.io/scour-desktop
+          Suites: stable
+          Components: main
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/scour-archive-keyring.gpg
+          EOF
+
+          sudo apt update &amp;&amp; sudo apt install scour-desktop</code></pre>
+            <p class="meta">Latest published release: <code>${TAG}</code> · Key fingerprint: <code>${FPR}</code></p>
+          </body>
+          </html>
+          HTML
+
+          # Prevent Jekyll from stripping dotfiles or rewriting files
+          touch .nojekyll
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "APT repository already up to date for ${TAG}"
+          else
+            git commit -m "apt: publish scour-desktop ${TAG}"
+            git push origin gh-pages
+          fi
