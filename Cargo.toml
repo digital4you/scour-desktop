@@ -1,6 +1,6 @@
 [package]
 name = "scour-desktop"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "GPU-accelerated desktop security console for scour (built with GPUI)"
@@ -37,6 +37,7 @@ user agent communicating over a private per-user Unix domain socket for \
 real-time threat monitoring, on-demand scanning, quarantine management, and \
 multi-feed signature updates."""
 depends = "$auto"
+recommends = "clamav-freshclam"
 section = "utils"
 priority = "optional"
 maintainer-scripts = "assets/debian"
@@ -46,5 +47,11 @@ assets = [
     ["assets/scour-agent.service", "usr/lib/systemd/user/scour-agent.service", "644"],
     ["assets/scour-desktop.desktop", "usr/share/applications/scour-desktop.desktop", "644"],
     ["assets/scour-desktop.svg", "usr/share/icons/hicolor/scalable/apps/scour-desktop.svg", "644"],
+    ["assets/icons/scour-desktop-48.png", "usr/share/icons/hicolor/48x48/apps/scour-desktop.png", "644"],
+    ["assets/icons/scour-desktop-64.png", "usr/share/icons/hicolor/64x64/apps/scour-desktop.png", "644"],
+    ["assets/icons/scour-desktop-128.png", "usr/share/icons/hicolor/128x128/apps/scour-desktop.png", "644"],
+    ["assets/icons/scour-desktop-256.png", "usr/share/icons/hicolor/256x256/apps/scour-desktop.png", "644"],
+    ["assets/icons/scour-desktop-512.png", "usr/share/icons/hicolor/512x512/apps/scour-desktop.png", "644"],
+    ["assets/icons/scour-desktop-256.png", "usr/share/pixmaps/scour-desktop.png", "644"],
     ["README.md", "usr/share/doc/scour-desktop/README.md", "644"],
 ]

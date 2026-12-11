@@ -2,6 +2,7 @@
 
 mod api;
 mod icons;
+mod theme;
 
 use api::{
     ActiveScanProgress, AgentClient, AgentEvent, AgentSnapshot, FEED_CATALOG, QuarantineEntry,
@@ -20,37 +21,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
+use theme::{ColorMode, DarkVariant, DesktopPrefs, Theme};
 
-// Obsidian Instrument Palette — restrained, high-contrast workstation security console
-const BG_RAIL: u32 = 0x0A0E14;
-const BG_CANVAS: u32 = 0x0F141B;
-const BG_SURFACE: u32 = 0x141B24;
-const BG_RAISED: u32 = 0x1C2531;
-const BG_HOVER: u32 = 0x222D3C;
-
-const BG_SAFE_TINT: u32 = 0x0E2223;
-const BORDER_SAFE: u32 = 0x1D4A46;
-const BG_ALERT_TINT: u32 = 0x261416;
-const BORDER_ALERT: u32 = 0x5C2926;
-const BG_WARN_TINT: u32 = 0x261F12;
-const BORDER_WARN: u32 = 0x59441D;
-
-const BORDER_SUBTLE: u32 = 0x1E2734;
-const BORDER_STRONG: u32 = 0x2E3B4D;
-
-const TEXT_PRIMARY: u32 = 0xECF2F8;
-const TEXT_SECONDARY: u32 = 0xA6B5C6;
-const TEXT_MUTED: u32 = 0x738498;
-
-const ACCENT_SAFE: u32 = 0x2EC4B6;
-const ACCENT_SAFE_HOVER: u32 = 0x3BD4C6;
-const ACCENT_ALERT: u32 = 0xEC5F4F;
-const ACCENT_ALERT_HOVER: u32 = 0xF57162;
-const ACCENT_WARN: u32 = 0xE2A63B;
-const INK_ON_SAFE: u32 = 0x071314;
-
-const BG_TITLEBAR_INACTIVE: u32 = 0x080B10;
-const BG_CLOSE_HOVER: u32 = 0x8F2D2A;
 const CSD_SHADOW: Pixels = px(10.0);
 const CSD_ROUNDING: Pixels = px(10.0);
 const CSD_BORDER: Pixels = px(1.0);
@@ -128,6 +100,7 @@ struct SharedState {
     snapshot: Mutex<Arc<AgentSnapshot>>,
     banner: Mutex<Option<(bool, String)>>,
     last_progress_wake: Mutex<Option<Instant>>,
+    notifications_enabled: AtomicBool,
     wake: WakeSignal,
 }
 
@@ -237,6 +210,7 @@ struct ScourApp {
     shared: Arc<SharedState>,
     snap: Arc<AgentSnapshot>,
     banner: Option<(bool, String)>,
+    prefs: DesktopPrefs,
     tab: Tab,
     activity_filter: ActivityFilter,
     pending_delete: Option<String>,
@@ -258,11 +232,13 @@ impl ScourApp {
         initial_tab: Tab,
         cx: &mut Context<Self>,
     ) -> Self {
+        let prefs = DesktopPrefs::load();
         let init_snap = Arc::new(AgentSnapshot::default());
         let shared = Arc::new(SharedState {
             snapshot: Mutex::new(Arc::clone(&init_snap)),
             banner: Mutex::new(None),
             last_progress_wake: Mutex::new(None),
+            notifications_enabled: AtomicBool::new(prefs.notifications),
             wake: WakeSignal::new(),
         });
 
@@ -333,17 +309,30 @@ impl ScourApp {
                         } else {
                             ev.matches.join(", ")
                         };
-                        let action = if ev.quarantine_id.is_some() {
+                        let quarantined = ev.quarantine_id.is_some();
+                        let action = if quarantined {
                             "Quarantined"
                         } else {
                             "Detected"
                         };
+                        let path_str = ev.path.as_deref().unwrap_or("file");
+                        if sse_shared.notifications_enabled.load(Ordering::Relaxed)
+                            && !sse_shared.snapshot().status.desktop_notifications
+                        {
+                            let title = if quarantined {
+                                "Scour — Threat quarantined"
+                            } else {
+                                "Scour — Threat detected"
+                            };
+                            api::send_desktop_notification(
+                                title,
+                                &format!("{label} in {path_str}"),
+                                true,
+                            );
+                        }
                         sse_shared.set_banner(
                             false,
-                            format!(
-                                "{action} {label} in {}",
-                                ev.path.as_deref().unwrap_or("file")
-                            ),
+                            format!("{action} {label} in {path_str}"),
                         );
                         sse_shared.refresh(&sse_client);
                     }
@@ -411,12 +400,55 @@ impl ScourApp {
             shared,
             snap: init_snap,
             banner: None,
+            prefs,
             tab: initial_tab,
             activity_filter: ActivityFilter::All,
             pending_delete: None,
             focus_handle: cx.focus_handle(),
             should_move: false,
             resize_edge: None,
+        }
+    }
+
+    fn set_color_mode(&mut self, mode: ColorMode, cx: &mut Context<Self>) {
+        if self.prefs.color_mode != mode {
+            self.prefs.color_mode = mode;
+            self.prefs.save();
+            cx.notify();
+        }
+    }
+
+    fn set_dark_variant(&mut self, variant: DarkVariant, cx: &mut Context<Self>) {
+        if self.prefs.dark_variant != variant {
+            self.prefs.dark_variant = variant;
+            self.prefs.save();
+            cx.notify();
+        }
+    }
+
+    fn toggle_desktop_notifications(&mut self, cx: &mut Context<Self>) {
+        let next = !self.prefs.notifications;
+        self.prefs.notifications = next;
+        self.shared
+            .notifications_enabled
+            .store(next, Ordering::Relaxed);
+        self.prefs.save();
+        if self.snap.connected {
+            self.apply_optimistic(
+                |s| {
+                    s.config.desktop_notifications = next;
+                    s.status.desktop_notifications = next;
+                },
+                cx,
+            );
+            let client = self.client.clone();
+            let shared = self.shared.clone();
+            std::thread::spawn(move || {
+                let _ = client.patch_notifications(next);
+                shared.refresh(&client);
+            });
+        } else {
+            cx.notify();
         }
     }
 
@@ -607,11 +639,19 @@ impl ScourApp {
         }
     }
 
-    /// Pill toggle switch (`36x20px` track + `14x14px` sliding thumb).
-    fn toggle_switch(id: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
-        let track_bg = if on { ACCENT_SAFE } else { BG_RAISED };
-        let track_border = if on { ACCENT_SAFE } else { BORDER_STRONG };
-        let thumb_bg = if on { INK_ON_SAFE } else { TEXT_SECONDARY };
+    /// Pill toggle switch (`36x20px` track + `12x12px` sliding thumb).
+    fn toggle_switch(
+        id: impl Into<SharedString>,
+        on: bool,
+        t: &Theme,
+    ) -> gpui::Stateful<gpui::Div> {
+        let track_bg = if on { t.accent_safe } else { t.toggle_off_bg };
+        let track_border = if on { t.accent_safe } else { t.border_strong };
+        let thumb_bg = if on {
+            t.ink_on_safe
+        } else {
+            t.toggle_off_thumb
+        };
         let track = div()
             .id(id.into())
             .flex_shrink_0()
@@ -649,11 +689,22 @@ impl ScourApp {
         shortcut: &'static str,
         badge: Option<usize>,
         tab: Tab,
+        t: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.tab == tab;
-        let icon_color = if active { TEXT_PRIMARY } else { TEXT_MUTED };
-        let text_color = if active { TEXT_PRIMARY } else { TEXT_SECONDARY };
+        let icon_color = if active {
+            t.nav_active_icon
+        } else {
+            t.text_muted
+        };
+        let text_color = if active {
+            t.text_primary
+        } else {
+            t.text_secondary
+        };
+        let bg_hover = t.bg_surface;
+        let fg_hover = t.text_primary;
 
         let mut row = div()
             .id(id)
@@ -665,9 +716,15 @@ impl ScourApp {
             .py(px(7.))
             .rounded(px(6.))
             .cursor_pointer()
-            .bg(rgb(if active { BG_RAISED } else { BG_RAIL }))
+            .bg(rgb(if active { t.bg_raised } else { t.bg_rail }))
+            .border_1()
+            .border_color(rgb(if active {
+                t.nav_active_border
+            } else {
+                t.bg_rail
+            }))
             .text_color(rgb(text_color))
-            .hover(|s| s.bg(rgb(BG_SURFACE)).text_color(rgb(TEXT_PRIMARY)))
+            .hover(move |s| s.bg(rgb(bg_hover)).text_color(rgb(fg_hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.tab = tab;
                 this.pending_delete = None;
@@ -699,8 +756,8 @@ impl ScourApp {
                     .px(px(6.))
                     .py(px(1.))
                     .rounded(px(9.))
-                    .bg(rgb(ACCENT_ALERT))
-                    .text_color(rgb(0xFFFFFF))
+                    .bg(rgb(t.accent_alert_btn))
+                    .text_color(rgb(t.ink_on_alert))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .child(n.to_string()),
@@ -708,23 +765,34 @@ impl ScourApp {
         } else {
             row = row.child(
                 div()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(rgb(t.shortcut_bg))
+                    .border_1()
+                    .border_color(rgb(t.shortcut_border))
                     .text_xs()
-                    .text_color(rgb(if active { TEXT_MUTED } else { 0x3D4B5C }))
+                    .text_color(rgb(t.shortcut_fg))
                     .child(shortcut),
             );
         }
         row
     }
 
-    fn render_sidebar(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(
+        &self,
+        snap: &AgentSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let (status_color, status_text) = if !snap.connected {
-            (ACCENT_WARN, "Agent offline")
+            (t.accent_warn, "Agent offline")
         } else if snap.status.quarantine_count > 0 {
-            (ACCENT_ALERT, "Attention needed")
+            (t.accent_alert, "Attention needed")
         } else if snap.status.scanner_healthy {
-            (ACCENT_SAFE, "Protected")
+            (t.accent_safe, "Protected")
         } else {
-            (ACCENT_WARN, "Worker offline")
+            (t.accent_warn, "Worker offline")
         };
 
         let env_badge = if snap.status.sandbox.starts_with("landlock") {
@@ -735,6 +803,10 @@ impl ScourApp {
             "Offline"
         };
 
+        let side_scan_hover = t.side_scan_hover;
+        let bg_raised = t.bg_raised;
+        let border_strong = t.border_strong;
+
         div()
             .w(px(216.))
             .flex_shrink_0()
@@ -742,9 +814,9 @@ impl ScourApp {
             .flex()
             .flex_col()
             .justify_between()
-            .bg(rgb(BG_RAIL))
+            .bg(rgb(t.bg_rail))
             .border_r_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(t.border_subtle))
             .px(px(12.))
             .py(px(12.))
             .child(
@@ -777,27 +849,27 @@ impl ScourApp {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .bg(rgb(BG_SAFE_TINT))
+                                                    .bg(rgb(t.brand_tile_bg))
                                                     .border_1()
-                                                    .border_color(rgb(BORDER_SAFE))
+                                                    .border_color(rgb(t.brand_tile_border))
                                                     .child(icon(
                                                         icons::BRAND_MARK,
-                                                        16.,
-                                                        ACCENT_SAFE,
+                                                        18.,
+                                                        t.brand_tile_fg,
                                                     )),
                                             )
                                             .child(
                                                 div()
                                                     .text_base()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(TEXT_PRIMARY))
+                                                    .text_color(rgb(t.text_primary))
                                                     .child("scour"),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(t.text_muted))
                                             .child(if snap.status.version.is_empty() {
                                                 String::new()
                                             } else {
@@ -820,7 +892,7 @@ impl ScourApp {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_SECONDARY))
+                                            .text_color(rgb(t.text_secondary))
                                             .child(status_text),
                                     ),
                             ),
@@ -829,7 +901,7 @@ impl ScourApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(px(3.))
                             .child(self.nav_button(
                                 "nav-overview",
                                 icons::SHIELD_CHECK,
@@ -837,6 +909,7 @@ impl ScourApp {
                                 "1",
                                 None,
                                 Tab::Overview,
+                                t,
                                 cx,
                             ))
                             .child(self.nav_button(
@@ -846,6 +919,7 @@ impl ScourApp {
                                 "2",
                                 Some(snap.quarantine.len()),
                                 Tab::Quarantine,
+                                t,
                                 cx,
                             ))
                             .child(self.nav_button(
@@ -855,6 +929,7 @@ impl ScourApp {
                                 "3",
                                 None,
                                 Tab::Activity,
+                                t,
                                 cx,
                             ))
                             .child(self.nav_button(
@@ -864,6 +939,7 @@ impl ScourApp {
                                 "4",
                                 None,
                                 Tab::Protection,
+                                t,
                                 cx,
                             )),
                     ),
@@ -876,7 +952,7 @@ impl ScourApp {
                     .gap(px(6.))
                     .pt(px(10.))
                     .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .border_color(rgb(t.border_subtle))
                     .child(
                         div()
                             .id("btn-pick-scan")
@@ -888,13 +964,15 @@ impl ScourApp {
                             .py(px(8.))
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .bg(rgb(ACCENT_SAFE))
-                            .hover(|s| s.bg(rgb(ACCENT_SAFE_HOVER)))
+                            .bg(rgb(t.side_scan_bg))
+                            .border_1()
+                            .border_color(rgb(t.side_scan_border))
+                            .hover(move |s| s.bg(rgb(side_scan_hover)))
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(INK_ON_SAFE))
+                            .text_color(rgb(t.side_scan_fg))
                             .on_click(cx.listener(|this, _, _, cx| this.open_scan_picker(cx)))
-                            .child(icon(icons::SCAN, 14., INK_ON_SAFE))
+                            .child(icon(icons::SCAN, 14., t.side_scan_fg))
                             .child("Scan files..."),
                     )
                     .child(
@@ -908,20 +986,20 @@ impl ScourApp {
                             .py(px(7.))
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .bg(rgb(BG_SURFACE))
+                            .bg(rgb(t.bg_surface))
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .hover(|s| s.bg(rgb(BG_RAISED)).border_color(rgb(BORDER_STRONG)))
+                            .border_color(rgb(t.btn_sec_border))
+                            .hover(move |s| s.bg(rgb(bg_raised)).border_color(rgb(border_strong)))
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(t.text_primary))
                             .on_click(cx.listener(|this, _, _, _| {
                                 this.spawn_bg_action(
                                     "Started multi-feed signature update".into(),
                                     |c| c.trigger_update(),
                                 );
                             }))
-                            .child(icon(icons::REFRESH, 13., TEXT_SECONDARY))
+                            .child(icon(icons::REFRESH, 13., t.text_secondary))
                             .child(if snap.status.updating {
                                 "Updating feeds..."
                             } else {
@@ -933,31 +1011,31 @@ impl ScourApp {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(6.))
                             .pt(px(4.))
                             .px(px(2.))
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
-                                    .child(
-                                        self.client
-                                            .base_url()
-                                            .trim_start_matches("http://")
-                                            .trim_start_matches("https://")
-                                            .to_string(),
-                                    ),
+                                    .text_color(rgb(t.text_muted))
+                                    .child(self.client.short_label()),
                             )
                             .child(
                                 div()
-                                    .px(px(5.))
+                                    .flex_shrink_0()
+                                    .px(px(6.))
                                     .py(px(1.))
                                     .rounded(px(4.))
-                                    .bg(rgb(BG_SURFACE))
+                                    .bg(rgb(t.bg_surface))
+                                    .border_1()
+                                    .border_color(rgb(t.border_subtle))
                                     .text_xs()
                                     .text_color(rgb(if snap.status.sandbox.starts_with("landlock") {
-                                        ACCENT_SAFE
+                                        t.accent_safe
                                     } else {
-                                        TEXT_MUTED
+                                        t.text_muted
                                     }))
                                     .child(env_badge),
                             ),
@@ -965,7 +1043,7 @@ impl ScourApp {
             )
     }
 
-    fn telemetry_cell(label: &str, value: String, accent: u32) -> impl IntoElement {
+    fn telemetry_cell(label: &str, value: String, accent: u32, t: &Theme) -> impl IntoElement {
         div()
             .flex_1()
             .min_w(px(115.))
@@ -974,11 +1052,11 @@ impl ScourApp {
             .gap(px(4.))
             .px(px(14.))
             .py(px(12.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(t.bg_surface))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
+                    .text_color(rgb(t.text_muted))
                     .child(label.to_string()),
             )
             .child(
@@ -990,7 +1068,19 @@ impl ScourApp {
             )
     }
 
-    fn render_overview(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_overview(
+        &self,
+        snap: &AgentSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let bg_raised = t.bg_raised;
+        let bg_hover = t.bg_hover;
+        let bg_alert_tint = t.bg_alert_tint;
+        let accent_safe = t.accent_safe;
+        let accent_safe_hover = t.accent_safe_hover;
+        let accent_alert_btn_hover = t.accent_alert_btn_hover;
+
         if !snap.connected {
             let listen_hint = self.client.endpoint().listen_arg();
             let can_start_local =
@@ -1008,9 +1098,9 @@ impl ScourApp {
                         .py(px(7.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .bg(rgb(ACCENT_SAFE))
-                        .hover(|s| s.bg(rgb(ACCENT_SAFE_HOVER)))
-                        .text_color(rgb(INK_ON_SAFE))
+                        .bg(rgb(t.accent_safe))
+                        .hover(move |s| s.bg(rgb(accent_safe_hover)))
+                        .text_color(rgb(t.ink_on_safe))
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(|this, _, _, _| {
@@ -1039,10 +1129,15 @@ impl ScourApp {
                                 }
                             });
                         }))
-                        .child(icon(icons::PLAY, 13., INK_ON_SAFE))
+                        .child(icon(icons::PLAY, 13., t.ink_on_safe))
                         .child("Start Local Agent"),
                 );
             }
+            let retry_hover = if can_start_local {
+                bg_hover
+            } else {
+                accent_safe_hover
+            };
             actions = actions.child(
                 div()
                     .id("btn-retry")
@@ -1056,27 +1151,21 @@ impl ScourApp {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .bg(rgb(if can_start_local {
-                        BG_RAISED
+                        t.bg_raised
                     } else {
-                        ACCENT_SAFE
+                        t.accent_safe
                     }))
-                    .hover(|s| {
-                        s.bg(rgb(if can_start_local {
-                            BG_HOVER
-                        } else {
-                            ACCENT_SAFE_HOVER
-                        }))
-                    })
+                    .hover(move |s| s.bg(rgb(retry_hover)))
                     .border_1()
                     .border_color(rgb(if can_start_local {
-                        BORDER_STRONG
+                        t.border_strong
                     } else {
-                        ACCENT_SAFE
+                        t.accent_safe
                     }))
                     .text_color(rgb(if can_start_local {
-                        TEXT_PRIMARY
+                        t.text_primary
                     } else {
-                        INK_ON_SAFE
+                        t.ink_on_safe
                     }))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
@@ -1089,9 +1178,9 @@ impl ScourApp {
                         icons::REFRESH,
                         13.,
                         if can_start_local {
-                            TEXT_PRIMARY
+                            t.text_primary
                         } else {
-                            INK_ON_SAFE
+                            t.ink_on_safe
                         },
                     ))
                     .child("Reconnect"),
@@ -1103,27 +1192,27 @@ impl ScourApp {
                 .gap(px(14.))
                 .p(px(20.))
                 .rounded(px(8.))
-                .bg(rgb(BG_WARN_TINT))
+                .bg(rgb(t.bg_warn_tint))
                 .border_1()
-                .border_color(rgb(BORDER_WARN))
+                .border_color(rgb(t.border_warn))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(icon(icons::SHIELD_ALERT, 18., ACCENT_WARN))
+                        .child(icon(icons::SHIELD_ALERT, 18., t.accent_warn))
                         .child(
                             div()
                                 .text_base()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(t.text_primary))
                                 .child("scour agent is not reachable"),
                         ),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_SECONDARY))
+                        .text_color(rgb(t.text_secondary))
                         .child(snap.error.clone().unwrap_or_default()),
                 )
                 .child(
@@ -1131,11 +1220,11 @@ impl ScourApp {
                         .px(px(12.))
                         .py(px(10.))
                         .rounded(px(6.))
-                        .bg(rgb(BG_RAIL))
+                        .bg(rgb(t.bg_rail))
                         .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .border_color(rgb(t.border_subtle))
                         .text_xs()
-                        .text_color(rgb(ACCENT_SAFE))
+                        .text_color(rgb(t.accent_safe))
                         .child(format!(
                             "scour agent --db ~/.local/share/scour/sigs.scdb --watch ~/Downloads --listen {listen_hint}"
                         )),
@@ -1146,11 +1235,21 @@ impl ScourApp {
         let has_q = snap.status.quarantine_count > 0;
         let bootstrapping = snap.status.updating && snap.status.signatures == 0;
         let (posture_bg, posture_border, posture_accent, posture_icon) = if has_q {
-            (BG_ALERT_TINT, BORDER_ALERT, ACCENT_ALERT, icons::SHIELD_ALERT)
+            (
+                t.bg_alert_tint,
+                t.border_alert,
+                t.accent_alert,
+                icons::SHIELD_ALERT,
+            )
         } else if bootstrapping {
-            (BG_WARN_TINT, BORDER_WARN, ACCENT_WARN, icons::REFRESH)
+            (t.bg_warn_tint, t.border_warn, t.accent_warn, icons::REFRESH)
         } else {
-            (BG_SAFE_TINT, BORDER_SAFE, ACCENT_SAFE, icons::SHIELD_CHECK)
+            (
+                t.bg_safe_tint,
+                t.border_safe,
+                t.accent_safe,
+                icons::SHIELD_CHECK,
+            )
         };
 
         let posture_title = if has_q {
@@ -1193,6 +1292,22 @@ impl ScourApp {
             "Database loaded".to_string()
         };
 
+        let hero_btn_bg = if has_q {
+            t.accent_alert_btn
+        } else {
+            t.accent_safe
+        };
+        let hero_btn_hover = if has_q {
+            accent_alert_btn_hover
+        } else {
+            accent_safe_hover
+        };
+        let hero_btn_fg = if has_q {
+            t.ink_on_alert
+        } else {
+            t.ink_on_safe
+        };
+
         let mut col = div().flex().flex_col().gap(px(18.));
 
         // 1. Quiet, authoritative Posture Strip
@@ -1233,13 +1348,13 @@ impl ScourApp {
                                     div()
                                         .text_base()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(t.text_primary))
                                         .child(posture_title),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_SECONDARY))
+                                        .text_color(rgb(t.text_secondary))
                                         .child(format!(
                                             "{sig_part}  ·  {sandbox_part}  ·  Uptime {}",
                                             format_uptime(snap.status.uptime_s)
@@ -1255,15 +1370,9 @@ impl ScourApp {
                         .py(px(7.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .bg(rgb(posture_accent))
-                        .hover(|s| {
-                            s.bg(rgb(if has_q {
-                                ACCENT_ALERT_HOVER
-                            } else {
-                                ACCENT_SAFE_HOVER
-                            }))
-                        })
-                        .text_color(rgb(if has_q { 0xFFFFFF } else { INK_ON_SAFE }))
+                        .bg(rgb(hero_btn_bg))
+                        .hover(move |s| s.bg(rgb(hero_btn_hover)))
+                        .text_color(rgb(hero_btn_fg))
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1293,9 +1402,9 @@ impl ScourApp {
                     .px(px(16.))
                     .py(px(12.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_SAFE_TINT))
+                    .bg(rgb(t.bg_safe_tint))
                     .border_1()
-                    .border_color(rgb(BORDER_SAFE))
+                    .border_color(rgb(t.border_safe))
                     .child(
                         div()
                             .min_w_0()
@@ -1306,7 +1415,7 @@ impl ScourApp {
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(ACCENT_SAFE))
+                                    .text_color(rgb(t.accent_safe))
                                     .child(format!(
                                         "Scanning — {} files checked, {} found",
                                         format_count(prog.scanned),
@@ -1316,7 +1425,7 @@ impl ScourApp {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .text_color(rgb(t.text_secondary))
                                     .child(prog.current.clone()),
                             ),
                     ),
@@ -1336,36 +1445,40 @@ impl ScourApp {
                 .gap(px(1.))
                 .overflow_hidden()
                 .rounded(px(8.))
-                .bg(rgb(BORDER_SUBTLE))
+                .bg(rgb(t.border_subtle))
                 .border_1()
-                .border_color(rgb(BORDER_SUBTLE))
+                .border_color(rgb(t.border_subtle))
                 .child(Self::telemetry_cell(
                     "Files scanned",
                     format_count(snap.status.files_scanned),
-                    TEXT_PRIMARY,
+                    t.text_primary,
+                    t,
                 ))
                 .child(Self::telemetry_cell(
                     "Threats detected",
                     format_count(snap.status.threats_detected),
                     if snap.status.threats_detected > 0 {
-                        ACCENT_ALERT
+                        t.accent_alert
                     } else {
-                        ACCENT_SAFE
+                        t.accent_safe
                     },
+                    t,
                 ))
                 .child(Self::telemetry_cell(
                     "Quarantined",
                     snap.status.quarantine_count.to_string(),
                     if snap.status.quarantine_count > 0 {
-                        ACCENT_ALERT
+                        t.accent_alert
                     } else {
-                        TEXT_PRIMARY
+                        t.text_primary
                     },
+                    t,
                 ))
                 .child(Self::telemetry_cell(
                     "Signatures",
                     sig_metric,
-                    TEXT_PRIMARY,
+                    t.text_primary,
+                    t,
                 )),
         );
 
@@ -1382,10 +1495,10 @@ impl ScourApp {
                 .py(px(12.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .bg(rgb(BG_SURFACE))
+                .bg(rgb(t.bg_surface))
                 .border_1()
-                .border_color(rgb(BORDER_STRONG))
-                .hover(|s| s.bg(rgb(BG_RAISED)).border_color(rgb(ACCENT_SAFE)))
+                .border_color(rgb(t.border_strong))
+                .hover(move |s| s.bg(rgb(bg_raised)).border_color(rgb(accent_safe)))
                 .on_click(cx.listener(|this, _, _, cx| this.open_scan_picker(cx)))
                 .child(
                     div()
@@ -1394,7 +1507,7 @@ impl ScourApp {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(icon(icons::SCAN, 16., ACCENT_SAFE))
+                        .child(icon(icons::SCAN, 16., t.accent_safe))
                         .child(
                             div()
                                 .min_w_0()
@@ -1406,13 +1519,13 @@ impl ScourApp {
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(t.text_primary))
                                         .child("On-demand scan"),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(t.text_muted))
                                         .child("Drop files or folders anywhere onto this window, or click to browse"),
                                 ),
                         ),
@@ -1423,11 +1536,11 @@ impl ScourApp {
                         .px(px(10.))
                         .py(px(5.))
                         .rounded(px(5.))
-                        .bg(rgb(BG_RAISED))
+                        .bg(rgb(t.bg_raised))
                         .border_1()
-                        .border_color(rgb(BORDER_STRONG))
+                        .border_color(rgb(t.border_strong))
                         .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(t.text_primary))
                         .child("Browse..."),
                 ),
         );
@@ -1438,9 +1551,9 @@ impl ScourApp {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(t.bg_surface))
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE));
+            .border_color(rgb(t.border_subtle));
 
         if watched.is_empty() {
             table = table.child(
@@ -1448,7 +1561,7 @@ impl ScourApp {
                     .px(px(16.))
                     .py(px(18.))
                     .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
+                    .text_color(rgb(t.text_muted))
                     .child("No watched folders yet. Add a directory like Downloads to scan new files automatically."),
             );
         } else {
@@ -1463,9 +1576,9 @@ impl ScourApp {
                     .gap(px(10.))
                     .px(px(14.))
                     .py(px(10.))
-                    .hover(|s| s.bg(rgb(BG_RAISED)));
+                    .hover(move |s| s.bg(rgb(bg_raised)));
                 if idx > 0 {
-                    row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+                    row = row.border_t_1().border_color(rgb(t.border_subtle));
                 }
                 table = table.child(
                     row.child(
@@ -1475,12 +1588,12 @@ impl ScourApp {
                             .flex()
                             .items_center()
                             .gap(px(9.))
-                            .child(icon(icons::FOLDER, 15., TEXT_MUTED))
+                            .child(icon(icons::FOLDER, 15., t.text_muted))
                             .child(
                                 div()
                                     .min_w_0()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(t.text_primary))
                                     .child(path.clone()),
                             ),
                     )
@@ -1500,12 +1613,12 @@ impl ScourApp {
                                     .py(px(4.))
                                     .rounded(px(5.))
                                     .cursor_pointer()
-                                    .bg(rgb(BG_RAISED))
+                                    .bg(rgb(t.bg_raised))
                                     .border_1()
-                                    .border_color(rgb(BORDER_STRONG))
-                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .border_color(rgb(t.border_strong))
+                                    .hover(move |s| s.bg(rgb(bg_hover)))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(t.text_primary))
                                     .on_click(cx.listener(move |this, _, _, _| {
                                         let target = p_scan.clone();
                                         this.spawn_bg_action(
@@ -1513,7 +1626,7 @@ impl ScourApp {
                                             move |c| c.trigger_scan_path(&target, false),
                                         );
                                     }))
-                                    .child(icon(icons::PLAY, 10., ACCENT_SAFE))
+                                    .child(icon(icons::PLAY, 10., t.accent_safe))
                                     .child("Scan"),
                             )
                             .child(
@@ -1526,7 +1639,7 @@ impl ScourApp {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(BG_ALERT_TINT)))
+                                    .hover(move |s| s.bg(rgb(bg_alert_tint)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let mut next = this.snap.status.watching.clone();
                                         next.retain(|x| x != &p_remove);
@@ -1544,7 +1657,7 @@ impl ScourApp {
                                             move |c| c.patch_watch_paths(&next),
                                         );
                                     }))
-                                    .child(icon(icons::CLOSE, 13., TEXT_MUTED)),
+                                    .child(icon(icons::CLOSE, 13., t.text_muted)),
                             ),
                     ),
                 );
@@ -1572,13 +1685,13 @@ impl ScourApp {
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .text_color(rgb(t.text_primary))
                                         .child("Watched folders"),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(t.text_muted))
                                         .child(format!("{}", watched.len())),
                                 ),
                         )
@@ -1592,17 +1705,17 @@ impl ScourApp {
                                 .py(px(5.))
                                 .rounded(px(5.))
                                 .cursor_pointer()
-                                .bg(rgb(BG_SURFACE))
+                                .bg(rgb(t.bg_surface))
                                 .border_1()
-                                .border_color(rgb(BORDER_STRONG))
-                                .hover(|s| s.bg(rgb(BG_RAISED)))
+                                .border_color(rgb(t.btn_sec_border))
+                                .hover(move |s| s.bg(rgb(bg_raised)))
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(t.text_primary))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let current = this.snap.status.watching.clone();
                                     this.open_watch_folder_picker(current, cx);
                                 }))
-                                .child(icon(icons::FOLDER_PLUS, 13., ACCENT_SAFE))
+                                .child(icon(icons::FOLDER_PLUS, 13., t.accent_safe))
                                 .child("Add folder"),
                         ),
                 )
@@ -1612,7 +1725,12 @@ impl ScourApp {
         col
     }
 
-    fn render_quarantine(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_quarantine(
+        &self,
+        snap: &AgentSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let total_bytes: u64 = snap.quarantine.iter().map(|q| q.size).sum();
         let mut col = div().flex().flex_col().gap(px(14.));
 
@@ -1620,7 +1738,7 @@ impl ScourApp {
         col = col.child(
             div()
                 .text_xs()
-                .text_color(rgb(TEXT_MUTED))
+                .text_color(rgb(t.text_muted))
                 .child(if snap.quarantine.is_empty() {
                     "Isolated files are XOR-masked (SCQR format) inside a 0700 vault so they cannot execute.".to_string()
                 } else {
@@ -1643,21 +1761,21 @@ impl ScourApp {
                     .py(px(36.))
                     .px(px(20.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(t.bg_surface))
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(icon(icons::CHECK_CIRCLE, 24., ACCENT_SAFE))
+                    .border_color(rgb(t.border_subtle))
+                    .child(icon(icons::CHECK_CIRCLE, 24., t.accent_safe))
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(t.text_primary))
                             .child("Quarantine vault is empty"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
+                            .text_color(rgb(t.text_muted))
                             .child("Any threat caught by real-time watch or on-demand scans will be isolated here."),
                     ),
             );
@@ -1667,12 +1785,12 @@ impl ScourApp {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(t.bg_surface))
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE));
+            .border_color(rgb(t.border_subtle));
 
         for (idx, q) in snap.quarantine.iter().enumerate() {
-            list = list.child(self.render_quarantine_row(idx, q, cx));
+            list = list.child(self.render_quarantine_row(idx, q, t, cx));
         }
 
         col.child(list)
@@ -1682,6 +1800,7 @@ impl ScourApp {
         &self,
         idx: usize,
         q: &QuarantineEntry,
+        t: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id_restore = q.id.clone();
@@ -1693,6 +1812,10 @@ impl ScourApp {
         } else {
             q.matches.join(", ")
         };
+        let bg_hover = t.bg_hover;
+        let accent_alert_btn = t.accent_alert_btn;
+        let accent_alert_btn_hover = t.accent_alert_btn_hover;
+        let ink_on_alert = t.ink_on_alert;
 
         let mut row = div()
             .flex()
@@ -1703,7 +1826,7 @@ impl ScourApp {
             .px(px(16.))
             .py(px(14.));
         if idx > 0 {
-            row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+            row = row.border_t_1().border_color(rgb(t.border_subtle));
         }
 
         let actions = if confirming {
@@ -1722,11 +1845,11 @@ impl ScourApp {
                         .py(px(6.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .bg(rgb(ACCENT_ALERT))
-                        .hover(|s| s.bg(rgb(ACCENT_ALERT_HOVER)))
+                        .bg(rgb(accent_alert_btn))
+                        .hover(move |s| s.bg(rgb(accent_alert_btn_hover)))
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(0xFFFFFF))
+                        .text_color(rgb(ink_on_alert))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = id_confirm.clone();
                             this.pending_delete = None;
@@ -1736,7 +1859,7 @@ impl ScourApp {
                             );
                             cx.notify();
                         }))
-                        .child(icon(icons::TRASH, 12., 0xFFFFFF))
+                        .child(icon(icons::TRASH, 12., ink_on_alert))
                         .child("Confirm delete"),
                 )
                 .child(
@@ -1746,12 +1869,12 @@ impl ScourApp {
                         .py(px(6.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .bg(rgb(BG_RAISED))
+                        .bg(rgb(t.bg_raised))
                         .border_1()
-                        .border_color(rgb(BORDER_STRONG))
-                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .border_color(rgb(t.border_strong))
+                        .hover(move |s| s.bg(rgb(bg_hover)))
                         .text_xs()
-                        .text_color(rgb(TEXT_SECONDARY))
+                        .text_color(rgb(t.text_secondary))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pending_delete = None;
                             cx.notify();
@@ -1774,12 +1897,12 @@ impl ScourApp {
                         .py(px(6.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .bg(rgb(BG_RAISED))
+                        .bg(rgb(t.bg_raised))
                         .border_1()
-                        .border_color(rgb(BORDER_STRONG))
-                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .border_color(rgb(t.border_strong))
+                        .hover(move |s| s.bg(rgb(bg_hover)))
                         .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(t.text_primary))
                         .on_click(cx.listener(move |this, _, _, _| {
                             let id = id_restore.clone();
                             this.spawn_bg_action(
@@ -1787,7 +1910,7 @@ impl ScourApp {
                                 move |c| c.restore_quarantine(&id),
                             );
                         }))
-                        .child(icon(icons::ROTATE_CCW, 12., TEXT_SECONDARY))
+                        .child(icon(icons::ROTATE_CCW, 12., t.text_secondary))
                         .child("Restore"),
                 )
                 .child(
@@ -1800,17 +1923,19 @@ impl ScourApp {
                         .py(px(6.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .bg(rgb(BG_ALERT_TINT))
+                        .bg(rgb(t.bg_alert_tint))
                         .border_1()
-                        .border_color(rgb(BORDER_ALERT))
-                        .hover(|s| s.bg(rgb(ACCENT_ALERT)).text_color(rgb(0xFFFFFF)))
+                        .border_color(rgb(t.border_alert))
+                        .hover(move |s| {
+                            s.bg(rgb(accent_alert_btn)).text_color(rgb(ink_on_alert))
+                        })
                         .text_xs()
-                        .text_color(rgb(ACCENT_ALERT))
+                        .text_color(rgb(t.accent_alert))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pending_delete = Some(id_arm.clone());
                             cx.notify();
                         }))
-                        .child(icon(icons::TRASH, 12., ACCENT_ALERT))
+                        .child(icon(icons::TRASH, 12., t.accent_alert))
                         .child("Delete"),
                 )
         };
@@ -1826,7 +1951,7 @@ impl ScourApp {
                     div()
                         .flex_shrink_0()
                         .mt(px(2.))
-                        .child(icon(icons::SHIELD_ALERT, 16., ACCENT_ALERT)),
+                        .child(icon(icons::SHIELD_ALERT, 16., t.accent_alert)),
                 )
                 .child(
                     div()
@@ -1845,26 +1970,26 @@ impl ScourApp {
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(ACCENT_ALERT))
+                                        .text_color(rgb(t.accent_alert))
                                         .child(sigs),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
+                                        .text_color(rgb(t.text_muted))
                                         .child(format_relative_time(q.quarantined_at)),
                                 ),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(t.text_primary))
                                 .child(q.original_path.clone()),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(t.text_muted))
                                 .child(format!(
                                     "{}  ·  {}  ·  blake3 {}",
                                     q.detected_type,
@@ -1892,9 +2017,11 @@ impl ScourApp {
         label: &str,
         count: usize,
         filter: ActivityFilter,
+        t: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.activity_filter == filter;
+        let bg_surface = t.bg_surface;
         div()
             .id(id)
             .flex()
@@ -1904,10 +2031,14 @@ impl ScourApp {
             .py(px(5.))
             .rounded(px(5.))
             .cursor_pointer()
-            .bg(rgb(if active { BG_RAISED } else { BG_CANVAS }))
+            .bg(rgb(if active { t.bg_raised } else { t.bg_canvas }))
             .border_1()
-            .border_color(rgb(if active { BORDER_STRONG } else { BORDER_SUBTLE }))
-            .hover(|s| s.bg(rgb(BG_SURFACE)))
+            .border_color(rgb(if active {
+                t.border_strong
+            } else {
+                t.border_subtle
+            }))
+            .hover(move |s| s.bg(rgb(bg_surface)))
             .text_xs()
             .font_weight(if active {
                 FontWeight::MEDIUM
@@ -1915,9 +2046,9 @@ impl ScourApp {
                 FontWeight::NORMAL
             })
             .text_color(rgb(if active {
-                TEXT_PRIMARY
+                t.text_primary
             } else {
-                TEXT_SECONDARY
+                t.text_secondary
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.activity_filter = filter;
@@ -1927,12 +2058,17 @@ impl ScourApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(TEXT_MUTED))
+                    .text_color(rgb(t.text_muted))
                     .child(count.to_string()),
             )
     }
 
-    fn render_activity(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_activity(
+        &self,
+        snap: &AgentSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let n_all = snap.events.len();
         let n_threats = snap
             .events
@@ -1963,20 +2099,29 @@ impl ScourApp {
                 .flex_wrap()
                 .items_center()
                 .gap(px(6.))
-                .child(self.filter_pill("flt-all", "All", n_all, ActivityFilter::All, cx))
+                .child(self.filter_pill("flt-all", "All", n_all, ActivityFilter::All, t, cx))
                 .child(self.filter_pill(
                     "flt-threats",
                     "Threats",
                     n_threats,
                     ActivityFilter::Threats,
+                    t,
                     cx,
                 ))
-                .child(self.filter_pill("flt-scans", "Scans", n_scans, ActivityFilter::Scans, cx))
+                .child(self.filter_pill(
+                    "flt-scans",
+                    "Scans",
+                    n_scans,
+                    ActivityFilter::Scans,
+                    t,
+                    cx,
+                ))
                 .child(self.filter_pill(
                     "flt-updates",
                     "Updates",
                     n_updates,
                     ActivityFilter::Updates,
+                    t,
                     cx,
                 )),
         );
@@ -1991,21 +2136,21 @@ impl ScourApp {
                     .py(px(36.))
                     .px(px(20.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_SURFACE))
+                    .bg(rgb(t.bg_surface))
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .child(icon(icons::ACTIVITY, 22., TEXT_MUTED))
+                    .border_color(rgb(t.border_subtle))
+                    .child(icon(icons::ACTIVITY, 22., t.text_muted))
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(t.text_primary))
                             .child("No matching events"),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(TEXT_MUTED))
+                            .text_color(rgb(t.text_muted))
                             .child("Detections, completed scans, and signature reloads stream here in real time."),
                     ),
             );
@@ -2015,17 +2160,17 @@ impl ScourApp {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(t.bg_surface))
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE));
+            .border_color(rgb(t.border_subtle));
 
         for (idx, ev) in filtered.into_iter().enumerate() {
-            list = list.child(Self::render_event_row(idx, ev));
+            list = list.child(Self::render_event_row(idx, ev, t));
         }
         col.child(list)
     }
 
-    fn render_event_row(idx: usize, ev: &AgentEvent) -> impl IntoElement {
+    fn render_event_row(idx: usize, ev: &AgentEvent, t: &Theme) -> impl IntoElement {
         let (svg_data, color, summary, tag) = match ev.kind.as_str() {
             "detection" => {
                 let verb = if ev.quarantine_id.is_some() {
@@ -2035,7 +2180,7 @@ impl ScourApp {
                 };
                 (
                     icons::SHIELD_ALERT,
-                    ACCENT_ALERT,
+                    t.accent_alert,
                     format!(
                         "{verb} {} in {}",
                         ev.matches.join(", "),
@@ -2046,7 +2191,7 @@ impl ScourApp {
             }
             "restored" => (
                 icons::ROTATE_CCW,
-                ACCENT_WARN,
+                t.accent_warn,
                 format!("Restored {}", ev.path.as_deref().unwrap_or("")),
                 "vault",
             ),
@@ -2054,7 +2199,7 @@ impl ScourApp {
                 let n = ev.scanned.unwrap_or(0);
                 (
                     icons::CHECK_CIRCLE,
-                    ACCENT_SAFE,
+                    t.accent_safe,
                     format!(
                         "Scanned {} file{}, {} found ({})",
                         format_count(n),
@@ -2069,7 +2214,7 @@ impl ScourApp {
                 let ok = ev.ok.unwrap_or(false);
                 (
                     icons::REFRESH,
-                    if ok { ACCENT_SAFE } else { ACCENT_ALERT },
+                    if ok { t.accent_safe } else { t.accent_alert },
                     if ok {
                         "Signature feeds updated and reloaded".to_string()
                     } else {
@@ -2081,7 +2226,12 @@ impl ScourApp {
                     "feeds",
                 )
             }
-            other => (icons::ACTIVITY, TEXT_MUTED, format!("Event: {other}"), other),
+            other => (
+                icons::ACTIVITY,
+                t.text_muted,
+                format!("Event: {other}"),
+                other,
+            ),
         };
 
         let mut row = div()
@@ -2093,7 +2243,7 @@ impl ScourApp {
             .px(px(14.))
             .py(px(10.));
         if idx > 0 {
-            row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+            row = row.border_t_1().border_color(rgb(t.border_subtle));
         }
 
         row.child(
@@ -2109,7 +2259,7 @@ impl ScourApp {
                         .min_w_0()
                         .flex_1()
                         .text_xs()
-                        .text_color(rgb(TEXT_PRIMARY))
+                        .text_color(rgb(t.text_primary))
                         .child(summary),
                 ),
         )
@@ -2124,21 +2274,117 @@ impl ScourApp {
                         .px(px(6.))
                         .py(px(2.))
                         .rounded(px(4.))
-                        .bg(rgb(BG_RAISED))
+                        .bg(rgb(t.bg_raised))
                         .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(t.text_muted))
                         .child(tag.to_string()),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(TEXT_MUTED))
+                        .text_color(rgb(t.text_muted))
                         .child(format_relative_time(ev.timestamp)),
                 ),
         )
     }
 
-    fn render_protection(&self, snap: &AgentSnapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_segment_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        mode: ColorMode,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.prefs.color_mode == mode;
+        let bg_hover = t.bg_hover;
+        div()
+            .id(id)
+            .px(px(11.))
+            .py(px(5.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .bg(rgb(if active { t.bg_raised } else { t.chip_bg }))
+            .border_1()
+            .border_color(rgb(if active {
+                t.accent_safe
+            } else {
+                t.border_subtle
+            }))
+            .hover(move |s| s.bg(rgb(bg_hover)))
+            .text_xs()
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(rgb(if active {
+                t.text_primary
+            } else {
+                t.text_secondary
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_color_mode(mode, cx)))
+            .child(label)
+    }
+
+    fn dark_variant_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        swatch_hex: u32,
+        variant: DarkVariant,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.prefs.dark_variant == variant;
+        let bg_hover = t.bg_hover;
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .bg(rgb(if active { t.bg_raised } else { t.chip_bg }))
+            .border_1()
+            .border_color(rgb(if active {
+                t.accent_safe
+            } else {
+                t.border_subtle
+            }))
+            .hover(move |s| s.bg(rgb(bg_hover)))
+            .text_xs()
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(rgb(if active {
+                t.text_primary
+            } else {
+                t.text_secondary
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_dark_variant(variant, cx)))
+            .child(
+                div()
+                    .w(px(10.))
+                    .h(px(10.))
+                    .rounded(px(5.))
+                    .bg(rgb(swatch_hex))
+                    .border_1()
+                    .border_color(rgb(t.border_strong)),
+            )
+            .child(label)
+    }
+
+    fn render_protection(
+        &self,
+        snap: &AgentSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let cur_auto_q = snap.config.auto_quarantine;
         let cur_strict = snap.config.policy_strict;
         let cur_feeds = &snap.config.feeds;
@@ -2146,15 +2392,16 @@ impl ScourApp {
             .iter()
             .filter(|item| cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id)))
             .count();
+        let bg_raised = t.bg_raised;
 
-        // Section 1: Engine Policy (single clean hairline-divided table)
+        // Section 1: Engine Policy & Alerts (single clean hairline-divided table)
         let policy_table = div()
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(t.bg_surface))
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(t.border_subtle))
             .child(
                 div()
                     .flex()
@@ -2175,18 +2422,18 @@ impl ScourApp {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(t.text_primary))
                                     .child("Automatic quarantine"),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(t.text_muted))
                                     .child("Isolate detected threats immediately as inert XOR-masked blobs."),
                             ),
                     )
                     .child(
-                        Self::toggle_switch("toggle-auto-q", cur_auto_q).on_click(cx.listener(
+                        Self::toggle_switch("toggle-auto-q", cur_auto_q, t).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 let next_auto = !cur_auto_q;
                                 this.apply_optimistic(
@@ -2214,7 +2461,7 @@ impl ScourApp {
                     .px(px(16.))
                     .py(px(14.))
                     .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .border_color(rgb(t.border_subtle))
                     .child(
                         div()
                             .min_w_0()
@@ -2226,18 +2473,18 @@ impl ScourApp {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(t.text_primary))
                                     .child("Strict content policy"),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(TEXT_MUTED))
+                                    .text_color(rgb(t.text_muted))
                                     .child("Flag VBA macros, PDF JavaScript, suspicious .lnk shortcuts, SVG scripts, and polyglots."),
                             ),
                     )
                     .child(
-                        Self::toggle_switch("toggle-strict", cur_strict).on_click(cx.listener(
+                        Self::toggle_switch("toggle-strict", cur_strict, t).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 let next_strict = !cur_strict;
                                 this.apply_optimistic(
@@ -2254,21 +2501,189 @@ impl ScourApp {
                             },
                         )),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Desktop notifications"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Show desktop alerts when a threat is detected or quarantined (even when the console is closed)."),
+                            ),
+                    )
+                    .child(
+                        Self::toggle_switch("toggle-desktop-notif", self.prefs.notifications, t)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_desktop_notifications(cx);
+                            })),
+                    ),
             );
 
-        // Section 2: Threat-Intelligence Feeds (hairline-divided table — zero nested cards)
+        // Section 2: Appearance (Color mode + Dark palette toggle)
+        let appearance_table = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(13.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Color mode"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Choose Dark, Daylight Light, or follow your desktop appearance."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.mode_segment_button(
+                                "mode-dark",
+                                "Dark",
+                                ColorMode::Dark,
+                                t,
+                                cx,
+                            ))
+                            .child(self.mode_segment_button(
+                                "mode-light",
+                                "Light",
+                                ColorMode::Light,
+                                t,
+                                cx,
+                            ))
+                            .child(self.mode_segment_button(
+                                "mode-system",
+                                "System",
+                                ColorMode::System,
+                                t,
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(13.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Dark theme"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Elevated Slate (default) or neutral Native Graphite matching GNOME/KDE dark."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.dark_variant_button(
+                                "dark-slate",
+                                "Elevated Slate",
+                                theme::SLATE.bg_surface,
+                                DarkVariant::Slate,
+                                t,
+                                cx,
+                            ))
+                            .child(self.dark_variant_button(
+                                "dark-graphite",
+                                "Native Graphite",
+                                theme::GRAPHITE.bg_surface,
+                                DarkVariant::Graphite,
+                                t,
+                                cx,
+                            )),
+                    ),
+            );
+
+        // Section 3: Threat-Intelligence Feeds (hairline-divided table — zero nested cards)
         let mut feeds_table = div()
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(BG_SURFACE))
+            .bg(rgb(t.bg_surface))
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE));
+            .border_color(rgb(t.border_subtle));
 
         for (idx, item) in FEED_CATALOG.iter().enumerate() {
             let enabled = cur_feeds.iter().any(|f| f.eq_ignore_ascii_case(item.id));
             let feed_id = item.id;
             let feed_name = item.name;
+            let live_status = snap
+                .status
+                .feed_status
+                .iter()
+                .find(|fs| fs.id.eq_ignore_ascii_case(item.id));
 
             let mut row = div()
                 .flex()
@@ -2278,9 +2693,73 @@ impl ScourApp {
                 .gap(px(12.))
                 .px(px(16.))
                 .py(px(12.))
-                .hover(|s| s.bg(rgb(BG_RAISED)));
+                .hover(move |s| s.bg(rgb(bg_raised)));
             if idx > 0 {
-                row = row.border_t_1().border_color(rgb(BORDER_SUBTLE));
+                row = row.border_t_1().border_color(rgb(t.border_subtle));
+            }
+
+            let mut title_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_primary))
+                        .child(item.name),
+                )
+                .child(
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(t.chip_bg))
+                        .border_1()
+                        .border_color(rgb(t.border_subtle))
+                        .text_xs()
+                        .text_color(rgb(t.text_muted))
+                        .child(item.license),
+                );
+
+            if let Some(fs) = live_status {
+                if fs.verified {
+                    let vlabel = fs
+                        .verification
+                        .as_deref()
+                        .map(|v| format!("{} verified", v.to_ascii_uppercase()))
+                        .unwrap_or_else(|| "Verified".into());
+                    title_row = title_row.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(t.bg_safe_tint))
+                            .border_1()
+                            .border_color(rgb(t.border_safe))
+                            .text_xs()
+                            .text_color(rgb(t.accent_safe))
+                            .child(vlabel),
+                    );
+                } else if matches!(fs.status.as_str(), "missing_dependency" | "error") {
+                    let wlabel = fs
+                        .detail
+                        .clone()
+                        .unwrap_or_else(|| fs.status.replace('_', " "));
+                    title_row = title_row.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(rgb(t.bg_warn_tint))
+                            .border_1()
+                            .border_color(rgb(t.border_warn))
+                            .text_xs()
+                            .text_color(rgb(t.accent_warn))
+                            .child(wlabel),
+                    );
+                }
             }
 
             feeds_table = feeds_table.child(
@@ -2291,41 +2770,16 @@ impl ScourApp {
                         .flex()
                         .flex_col()
                         .gap(px(3.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(TEXT_PRIMARY))
-                                        .child(item.name),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
-                                        .bg(rgb(BG_RAIL))
-                                        .border_1()
-                                        .border_color(rgb(BORDER_SUBTLE))
-                                        .text_xs()
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child(item.license),
-                                ),
-                        )
+                        .child(title_row)
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(TEXT_MUTED))
+                                .text_color(rgb(t.text_muted))
                                 .child(item.summary),
                         ),
                 )
                 .child(
-                    Self::toggle_switch(format!("toggle-feed-{idx}"), enabled).on_click(
+                    Self::toggle_switch(format!("toggle-feed-{idx}"), enabled, t).on_click(
                         cx.listener(move |this, _, _, cx| {
                             let mut next = this.snap.config.feeds.clone();
                             if enabled {
@@ -2359,10 +2813,24 @@ impl ScourApp {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(t.text_primary))
                             .child("Engine policy"),
                     )
                     .child(policy_table),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
+                            .child("Appearance"),
+                    )
+                    .child(appearance_table),
             )
             .child(
                 div()
@@ -2385,13 +2853,13 @@ impl ScourApp {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(TEXT_PRIMARY))
+                                            .text_color(rgb(t.text_primary))
                                             .child("Threat-intelligence feeds"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(TEXT_MUTED))
+                                            .text_color(rgb(t.text_muted))
                                             .child(format!(
                                                 "{active_feed_count} of {} active",
                                                 FEED_CATALOG.len()
@@ -2409,19 +2877,19 @@ impl ScourApp {
                                     .py(px(5.))
                                     .rounded(px(5.))
                                     .cursor_pointer()
-                                    .bg(rgb(BG_SURFACE))
+                                    .bg(rgb(t.bg_surface))
                                     .border_1()
-                                    .border_color(rgb(BORDER_STRONG))
-                                    .hover(|s| s.bg(rgb(BG_RAISED)))
+                                    .border_color(rgb(t.btn_sec_border))
+                                    .hover(move |s| s.bg(rgb(bg_raised)))
                                     .text_xs()
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(rgb(t.text_primary))
                                     .on_click(cx.listener(|this, _, _, _| {
                                         this.spawn_bg_action(
                                             "Started signature feed update & recompile".into(),
                                             |c| c.trigger_update(),
                                         );
                                     }))
-                                    .child(icon(icons::REFRESH, 12., ACCENT_SAFE))
+                                    .child(icon(icons::REFRESH, 12., t.accent_safe))
                                     .child(if snap.status.updating {
                                         "Updating..."
                                     } else {
@@ -2506,11 +2974,16 @@ fn render_window_controls(
     side_id: &'static str,
     buttons: [Option<WindowButton>; MAX_BUTTONS_PER_SIDE],
     window: &Window,
+    t: &Theme,
 ) -> AnyElement {
     let supported = window.window_controls();
     let is_maximized = window.is_maximized();
     let is_minimizable = window.is_minimizable();
     let is_resizable = window.is_resizable();
+    let bg_close_hover = t.bg_close_hover;
+    let bg_raised = t.bg_raised;
+    let text_primary = t.text_primary;
+    let text_secondary = t.text_secondary;
 
     let items: Vec<AnyElement> = buttons
         .iter()
@@ -2545,9 +3018,9 @@ fn render_window_controls(
                 .cursor_pointer()
                 .hover(move |s| {
                     if is_close {
-                        s.bg(rgb(BG_CLOSE_HOVER))
+                        s.bg(rgb(bg_close_hover))
                     } else {
-                        s.bg(rgb(BG_RAISED))
+                        s.bg(rgb(bg_raised))
                     }
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2565,9 +3038,9 @@ fn render_window_controls(
                     svg_data,
                     12.,
                     if is_close {
-                        TEXT_PRIMARY
+                        text_primary
                     } else {
-                        TEXT_SECONDARY
+                        text_secondary
                     },
                 ))
                 .into_any_element()
@@ -2588,12 +3061,17 @@ fn render_window_controls(
 }
 
 impl ScourApp {
-    fn render_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_titlebar(
+        &self,
+        window: &Window,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let active = window.is_window_active();
         let bg = if active {
-            BG_RAIL
+            t.bg_rail
         } else {
-            BG_TITLEBAR_INACTIVE
+            t.bg_titlebar_inactive
         };
         let supported = window.window_controls();
         let layout = cx.button_layout().unwrap_or_else(default_button_layout);
@@ -2611,7 +3089,7 @@ impl ScourApp {
             .px(px(10.))
             .bg(rgb(bg))
             .border_b_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(rgb(t.border_subtle))
             .on_mouse_down_out(cx.listener(|this, _, _, _| {
                 this.should_move = false;
             }))
@@ -2660,14 +3138,18 @@ impl ScourApp {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(if active {
-                                TEXT_SECONDARY
+                                t.text_secondary
                             } else {
-                                TEXT_MUTED
+                                t.text_muted
                             }))
                             .child(icon(
                                 icons::BRAND_MARK,
-                                13.,
-                                if active { ACCENT_SAFE } else { TEXT_MUTED },
+                                14.,
+                                if active {
+                                    t.text_primary
+                                } else {
+                                    t.text_muted
+                                },
                             ))
                             .child("scour"),
                     ),
@@ -2676,25 +3158,31 @@ impl ScourApp {
                 "win-controls-left",
                 layout.left,
                 window,
+                t,
             ))
             .child(render_window_controls(
                 "win-controls-right",
                 layout.right,
                 window,
+                t,
             ))
     }
 }
 
 impl Render for ScourApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::resolve(&self.prefs, window.appearance());
         let snap = Arc::clone(&self.snap);
         let banner = self.banner.clone();
         let heading = match self.tab {
             Tab::Overview => "Overview",
             Tab::Quarantine => "Quarantine vault",
             Tab::Activity => "Activity",
-            Tab::Protection => "Protection & feeds",
+            Tab::Protection => "Protection & settings",
         };
+        let bg_raised = t.bg_raised;
+        let border_strong = t.border_strong;
+        let text_primary = t.text_primary;
 
         let mut main_col = div()
             .id("main-scroll")
@@ -2708,7 +3196,7 @@ impl Render for ScourApp {
             .gap(px(18.))
             .px(px(26.))
             .py(px(22.))
-            .bg(rgb(BG_CANVAS))
+            .bg(rgb(t.bg_canvas))
             .child(
                 div()
                     .flex()
@@ -2719,7 +3207,7 @@ impl Render for ScourApp {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(t.text_primary))
                             .child(heading),
                     )
                     .child(
@@ -2732,22 +3220,22 @@ impl Render for ScourApp {
                             .py(px(5.))
                             .rounded(px(5.))
                             .cursor_pointer()
-                            .bg(rgb(BG_SURFACE))
+                            .bg(rgb(t.bg_surface))
                             .border_1()
-                            .border_color(rgb(BORDER_SUBTLE))
-                            .hover(|s| {
-                                s.bg(rgb(BG_RAISED))
-                                    .border_color(rgb(BORDER_STRONG))
-                                    .text_color(rgb(TEXT_PRIMARY))
+                            .border_color(rgb(t.btn_sec_border))
+                            .hover(move |s| {
+                                s.bg(rgb(bg_raised))
+                                    .border_color(rgb(border_strong))
+                                    .text_color(rgb(text_primary))
                             })
                             .text_xs()
-                            .text_color(rgb(TEXT_SECONDARY))
+                            .text_color(rgb(t.text_secondary))
                             .on_click(cx.listener(|this, _, _, _| {
                                 let client = this.client.clone();
                                 let shared = this.shared.clone();
                                 std::thread::spawn(move || shared.refresh(&client));
                             }))
-                            .child(icon(icons::REFRESH, 12., TEXT_MUTED))
+                            .child(icon(icons::REFRESH, 12., t.text_muted))
                             .child("Refresh"),
                     ),
             );
@@ -2762,9 +3250,13 @@ impl Render for ScourApp {
                     .px(px(14.))
                     .py(px(10.))
                     .rounded(px(6.))
-                    .bg(rgb(if ok { BG_SAFE_TINT } else { BG_ALERT_TINT }))
+                    .bg(rgb(if ok { t.bg_safe_tint } else { t.bg_alert_tint }))
                     .border_1()
-                    .border_color(rgb(if ok { BORDER_SAFE } else { BORDER_ALERT }))
+                    .border_color(rgb(if ok {
+                        t.border_safe
+                    } else {
+                        t.border_alert
+                    }))
                     .child(
                         div()
                             .min_w_0()
@@ -2778,9 +3270,15 @@ impl Render for ScourApp {
                                     icons::SHIELD_ALERT
                                 },
                                 14.,
-                                if ok { ACCENT_SAFE } else { ACCENT_ALERT },
+                                if ok { t.accent_safe } else { t.accent_alert },
                             ))
-                            .child(div().min_w_0().text_xs().text_color(rgb(TEXT_PRIMARY)).child(msg)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_primary))
+                                    .child(msg),
+                            ),
                     )
                     .child(
                         div()
@@ -2789,18 +3287,18 @@ impl Render for ScourApp {
                             .p(px(4.))
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(BG_RAISED)))
+                            .hover(move |s| s.bg(rgb(bg_raised)))
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_banner(cx)))
-                            .child(icon(icons::CLOSE, 12., TEXT_MUTED)),
+                            .child(icon(icons::CLOSE, 12., t.text_muted)),
                     ),
             );
         }
 
         main_col = match self.tab {
-            Tab::Overview => main_col.child(self.render_overview(&snap, cx)),
-            Tab::Quarantine => main_col.child(self.render_quarantine(&snap, cx)),
-            Tab::Activity => main_col.child(self.render_activity(&snap, cx)),
-            Tab::Protection => main_col.child(self.render_protection(&snap, cx)),
+            Tab::Overview => main_col.child(self.render_overview(&snap, t, cx)),
+            Tab::Quarantine => main_col.child(self.render_quarantine(&snap, t, cx)),
+            Tab::Activity => main_col.child(self.render_activity(&snap, t, cx)),
+            Tab::Protection => main_col.child(self.render_protection(&snap, t, cx)),
         };
 
         let app_body = div()
@@ -2812,12 +3310,12 @@ impl Render for ScourApp {
             .w_full()
             .overflow_hidden()
             .flex()
-            .bg(rgb(BG_CANVAS))
-            .text_color(rgb(TEXT_PRIMARY))
+            .bg(rgb(t.bg_canvas))
+            .text_color(rgb(t.text_primary))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.handle_dropped_paths(paths, cx);
             }))
-            .child(self.render_sidebar(&snap, cx))
+            .child(self.render_sidebar(&snap, t, cx))
             .child(main_col);
 
         let decorations = window.window_decorations();
@@ -2869,7 +3367,7 @@ impl Render for ScourApp {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .bg(rgb(BG_CANVAS))
+                    .bg(rgb(t.bg_canvas))
                     .on_mouse_move(cx.listener(|this, _, _, cx| {
                         if this.resize_edge.take().is_some() {
                             cx.notify();
@@ -2880,7 +3378,11 @@ impl Render for ScourApp {
                     .rounded_tr(corner_radii.top_right)
                     .rounded_bl(corner_radii.bottom_left)
                     .rounded_br(corner_radii.bottom_right)
-                    .border_color(rgb(if active { BORDER_STRONG } else { BORDER_SUBTLE }))
+                    .border_color(rgb(if active {
+                        t.border_strong
+                    } else {
+                        t.border_subtle
+                    }))
                     .when(!tiling.top, |el| el.border_t(CSD_BORDER))
                     .when(!tiling.bottom, |el| el.border_b(CSD_BORDER))
                     .when(!tiling.left, |el| el.border_l(CSD_BORDER))
@@ -2894,14 +3396,14 @@ impl Render for ScourApp {
                                     h: 0.,
                                     s: 0.,
                                     l: 0.,
-                                    a: 0.45,
+                                    a: t.window_shadow_alpha,
                                 },
                             )
                             .blur_radius(CSD_SHADOW / 2.),
                         ])
                     })
                     .when(show_titlebar, |el| {
-                        el.child(self.render_titlebar(window, cx))
+                        el.child(self.render_titlebar(window, t, cx))
                     })
                     .child(app_body);
 
@@ -3053,7 +3555,8 @@ fn main() {
         let c = client.clone();
         cx.open_window(opts, |window, cx| {
             let view = cx.new(|cx| {
-                cx.observe_window_appearance(window, |_, window, _| {
+                cx.observe_window_appearance(window, |_, window, cx| {
+                    cx.notify();
                     window.refresh();
                 })
                 .detach();

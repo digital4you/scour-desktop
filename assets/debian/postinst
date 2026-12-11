@@ -24,6 +24,11 @@ case "$1" in
         fi
         if command -v gtk-update-icon-cache >/dev/null 2>&1; then
             gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+        elif command -v gtk4-update-icon-cache >/dev/null 2>&1; then
+            gtk4-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+        fi
+        if command -v xdg-icon-resource >/dev/null 2>&1; then
+            xdg-icon-resource forceupdate --theme hicolor >/dev/null 2>&1 || true
         fi
         ;;
 esac

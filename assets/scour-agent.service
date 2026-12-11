@@ -10,12 +10,31 @@ StartLimitBurst=5
 Type=simple
 RuntimeDirectory=scour
 RuntimeDirectoryMode=0700
+UMask=0077
+# Safe least-privilege hardening compatible with systemd --user units.
+# Note: Mount-namespace directives (ProtectSystem=strict, PrivateTmp=yes) are
+# intentionally omitted because systemd --user cannot mount-namespace without
+# PrivateUsers=yes (often restricted on Ubuntu 24.04+), PrivateTmp conflicts
+# with watching /tmp, and strict read-only mounts break quarantine/restore on
+# dynamically user-added watch folders. Untrusted file parsing runs inside
+# scour serve's Landlock kernel sandbox.
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
 ExecStart=/usr/libexec/scour-desktop/scour agent \
   --listen unix://%t/scour/agent.sock \
   --db %h/.local/share/scour/sigs.scdb \
   --feeds-dir %h/.local/share/scour/feeds \
   --quarantine-dir %h/.local/share/scour/quarantine \
   --watch %h/Downloads \
+  --watch %h/Desktop \
+  --watch %h/.config/autostart \
+  --watch %h/.config/systemd/user \
+  --watch %h/.local/bin \
+  --watch /tmp \
   --feeds clamav,eset,yara-forge
 Restart=on-failure
 RestartSec=3

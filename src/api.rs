@@ -64,6 +64,19 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct FeedStatus {
+    pub id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub verification: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct AgentStatus {
     pub status: String,
     pub version: String,
@@ -87,6 +100,10 @@ pub struct AgentStatus {
     pub threats_detected: u64,
     pub quarantine_count: usize,
     pub updating: bool,
+    #[serde(default)]
+    pub desktop_notifications: bool,
+    #[serde(default)]
+    pub feed_status: Vec<FeedStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -132,13 +149,32 @@ pub struct AgentEvent {
     pub timestamp: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AgentConfigView {
     pub auto_quarantine: bool,
     pub policy_strict: bool,
+    #[serde(default = "default_true")]
+    pub desktop_notifications: bool,
     pub watch_paths: Vec<String>,
     pub excludes: Vec<String>,
     pub feeds: Vec<String>,
+}
+
+impl Default for AgentConfigView {
+    fn default() -> Self {
+        Self {
+            auto_quarantine: false,
+            policy_strict: false,
+            desktop_notifications: true,
+            watch_paths: Vec::new(),
+            excludes: Vec::new(),
+            feeds: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +224,8 @@ impl AgentSnapshot {
             && self.status.threats_detected == other.status.threats_detected
             && self.status.quarantine_count == other.status.quarantine_count
             && self.status.updating == other.status.updating
+            && self.status.desktop_notifications == other.status.desktop_notifications
+            && self.status.feed_status == other.status.feed_status
     }
 }
 
@@ -302,6 +340,17 @@ impl AgentEndpoint {
         }
     }
 
+    pub fn short_label(&self) -> String {
+        match self {
+            Self::Http(u) => u
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .to_string(),
+            #[cfg(unix)]
+            Self::Unix(_) => "Local socket".into(),
+        }
+    }
+
     pub fn listen_arg(&self) -> String {
         match self {
             Self::Http(u) => u
@@ -381,12 +430,29 @@ pub fn default_data_dir() -> PathBuf {
     }
 }
 
-fn default_downloads_dir() -> Option<PathBuf> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()?;
-    let dl = PathBuf::from(home).join("Downloads");
-    if dl.is_dir() { Some(dl) } else { None }
+fn default_watch_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push_if_dir = |p: PathBuf| {
+        if p.is_dir() && !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
+        && !home.trim().is_empty()
+    {
+        let h = PathBuf::from(home);
+        push_if_dir(h.join("Downloads"));
+        push_if_dir(h.join("Desktop"));
+        #[cfg(unix)]
+        {
+            push_if_dir(h.join(".config/autostart"));
+            push_if_dir(h.join(".config/systemd/user"));
+            push_if_dir(h.join(".local/bin"));
+        }
+    }
+    #[cfg(unix)]
+    push_if_dir(PathBuf::from("/tmp"));
+    out
 }
 
 /// Locate a local `scour` engine binary:
@@ -484,8 +550,8 @@ pub fn start_local_agent(endpoint: &AgentEndpoint) -> Result<String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    if let Some(dl) = default_downloads_dir() {
-        cmd.arg("--watch").arg(dl);
+    for dir in default_watch_dirs() {
+        cmd.arg("--watch").arg(dir);
     }
 
     #[cfg(windows)]
@@ -701,6 +767,10 @@ impl AgentClient {
 
     pub fn base_url(&self) -> &str {
         &self.display_url
+    }
+
+    pub fn short_label(&self) -> String {
+        self.endpoint.short_label()
     }
 
     pub fn is_reachable(&self) -> bool {
@@ -937,6 +1007,65 @@ impl AgentClient {
         let body = serde_json::json!({ "watch_paths": watch_paths }).to_string();
         self.patch_json("/agent/config", &body)
     }
+
+    pub fn patch_notifications(&self, enabled: bool) -> Result<()> {
+        let body = serde_json::json!({ "desktop_notifications": enabled }).to_string();
+        self.patch_json("/agent/config", &body)
+    }
+}
+
+/// Escape Pango/XML metacharacters and strip control characters from untrusted file paths
+/// before passing text to desktop notification daemons.
+pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars));
+    let mut count = 0usize;
+    for ch in raw.chars() {
+        if count >= max_chars {
+            out.push('…');
+            break;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => continue,
+            c => out.push(c),
+        }
+        count += 1;
+    }
+    out
+}
+
+/// Emit a best-effort native desktop notification (non-blocking, zero extra C dependencies).
+/// Note: when `scour-desktop` is closed, background notifications must be emitted by `scour agent`.
+pub fn send_desktop_notification(title: &str, body: &str, critical: bool) {
+    let safe_title = sanitize_notification_text(title, 120);
+    let safe_body = sanitize_notification_text(body, 280);
+    #[cfg(target_os = "linux")]
+    {
+        let urgency = if critical { "critical" } else { "normal" };
+        let _ = Command::new("notify-send")
+            .args([
+                "--app-name=Scour",
+                "--icon=scour-desktop",
+                "--urgency",
+                urgency,
+                "--hint",
+                "string:desktop-entry:scour-desktop",
+                "--",
+                &safe_title,
+                &safe_body,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (safe_title, safe_body, critical);
+    }
 }
 
 #[cfg(test)]
@@ -949,6 +1078,8 @@ mod tests {
         let st: AgentStatus = serde_json::from_str(status_json).unwrap();
         assert!(st.scanner_healthy);
         assert_eq!(st.sandbox, "landlock-v8(fs,no-net,scope)");
+        assert!(!st.desktop_notifications);
+        assert!(st.feed_status.is_empty());
         assert_eq!(format_uptime(st.uptime_s), "2m 5s");
         assert_eq!(format_bytes(68), "68 B");
         assert_eq!(format_bytes(4_500_000), "4.3 MiB");
@@ -976,7 +1107,12 @@ mod tests {
             );
             assert!(ep.is_local());
             assert_eq!(ep.listen_arg(), "unix:///run/user/1000/scour/agent.sock");
+        assert_eq!(ep.short_label(), "Local socket");
         }
+        assert_eq!(
+            sanitize_notification_text("<b>bad</b> & \nfile", 64),
+            "&lt;b&gt;bad&lt;/b&gt; &amp;  file"
+        );
     }
 
     #[cfg(unix)]

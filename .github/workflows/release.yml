@@ -9,14 +9,14 @@ on:
       scour_ref:
         description: "digital4you/scour git ref (branch, tag, or commit) to bundle"
         required: false
-        default: "v0.4.1"
+        default: "v0.5.0"
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.4.1' }}
+  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.5.0' }}
 
 jobs:
   linux:
@@ -73,14 +73,22 @@ jobs:
           rm -rf AppDir
           mkdir -p AppDir/usr/bin \
                    AppDir/usr/share/applications \
-                   AppDir/usr/share/icons/hicolor/scalable/apps
+                   AppDir/usr/share/icons/hicolor/scalable/apps \
+                   AppDir/usr/share/icons/hicolor/48x48/apps \
+                   AppDir/usr/share/icons/hicolor/64x64/apps \
+                   AppDir/usr/share/icons/hicolor/128x128/apps \
+                   AppDir/usr/share/icons/hicolor/256x256/apps \
+                   AppDir/usr/share/icons/hicolor/512x512/apps
           install -m 755 target/release/scour-desktop AppDir/usr/bin/scour-desktop
           install -m 755 target/scour/scour AppDir/usr/bin/scour
           install -m 644 assets/scour-desktop.desktop AppDir/scour-desktop.desktop
           install -m 644 assets/scour-desktop.desktop AppDir/usr/share/applications/scour-desktop.desktop
-          install -m 644 assets/scour-desktop.svg AppDir/scour-desktop.svg
+          install -m 644 assets/icons/scour-desktop-256.png AppDir/scour-desktop.png
           install -m 644 assets/scour-desktop.svg AppDir/usr/share/icons/hicolor/scalable/apps/scour-desktop.svg
-          ln -sf scour-desktop.svg AppDir/.DirIcon
+          for sz in 48 64 128 256 512; do
+            install -m 644 "assets/icons/scour-desktop-${sz}.png" "AppDir/usr/share/icons/hicolor/${sz}x${sz}/apps/scour-desktop.png"
+          done
+          ln -sf scour-desktop.png AppDir/.DirIcon
           cat <<'EOF' > AppDir/AppRun
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
@@ -101,6 +109,7 @@ jobs:
           install -m 644 assets/scour-agent.service "$STAGE/scour-agent.service"
           install -m 644 assets/scour-desktop.desktop "$STAGE/scour-desktop.desktop"
           install -m 644 assets/scour-desktop.svg "$STAGE/scour-desktop.svg"
+          install -m 644 assets/icons/scour-desktop-256.png "$STAGE/scour-desktop.png"
           install -m 644 LICENSE README.md "$STAGE/"
           tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
       - name: Upload Linux release artifacts
