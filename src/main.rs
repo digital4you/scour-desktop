@@ -1631,7 +1631,7 @@ impl ScourApp {
                     } else if snap.status.ml_loaded {
                         format!("{} models", snap.status.ml_models.len())
                     } else if !snap.status.ml_models.is_empty() {
-                        "Script ML".to_string()
+                        format!("{} built-in", snap.status.ml_models.len())
                     } else {
                         "Pending".to_string()
                     },
