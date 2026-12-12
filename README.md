@@ -48,11 +48,17 @@ On Linux, `scour-desktop` and `scour agent` communicate by default over a privat
 ## Features
 
 - **Real-time posture & live SSE stream**: instant threat alerts, desktop quarantine notifications (with one-click jump to Quarantine even when the console is closed), scan progress, and signature reload updates with zero idle polling overhead.
-- **On-demand & drag-and-drop scanning**: drop files or folders anywhere onto the window or use the native file/folder picker.
-- **Quarantine vault**: inspect, restore, or permanently delete XOR-masked (`SCQR`) isolated files.
-- **Expanded watch folders & verified feeds**: watches `~/Downloads`, `~/Desktop`, `~/.config/autostart`, `~/.config/systemd/user`, `~/.local/bin`, and `/tmp` (with `O_NOFOLLOW` + UID filtering) by default; displays upstream SHA-256 / git-SHA / CVD verification status per feed.
-- **Three built-in themes**: **Elevated Slate** (default dark), **Native Graphite** (matching GNOME/KDE dark), and **Daylight Light**, with **System** appearance following and persisted preferences (`~/.config/scour/desktop.json`).
-- **Native desktop integration**: supports Wayland (with full client-side titlebar, resize edges, and GNOME button layout), X11, and Windows.
+- **Quad-Family Zero-Day AI (`Scour-ML v3` + Embedded `MalConv-Nano` Byte-CNN)**: 100% pure-Rust static ML combining `LightGBM`, branchless `CatBoost` oblivious trees, Int8 Residual Tabular MLP, native `PdfStruct` / `ApkStruct` co-specialists, embedded `Scour-Script v3`, embedded `71.3 KiB` **`MalConv-Nano` Int8 Byte-CNN** (`0/1,464` FP on Ubuntu ELFs), and a zero-OS-execution x86\_64 micro-emulator for packed/crypter OOD binaries.
+- **7-Layer Autonomous Linux Immune System (`Immune & EDR` tab)**:
+  - **Behavioral EDR & RAM scanning**: live `/proc` lineage auditing, memory scanning for unpacked payloads, and safe process `Freeze` / `Resume` / `Kill`.
+  - **Ransomware Canaries & Time Machine**: decoy honey-files + atomic shadow-copy rollback on ransomware bursts.
+  - **Micro-Sandbox Detonation**: ephemeral networkless `bubblewrap` + `strace` glass-box analysis with drop re-scanning.
+  - **Proactive CVE Posture & Auto-YARA Vaccines**: OSV.dev package audits, Landlock virtual-patch drop-ins, and zero-FP YARA vaccine synthesis.
+  - **Offline SOC Threat Dossiers**: instant MITRE ATT&CK incident briefings, plus an **Optional On-Device AI Threat Analyst** (opt-in 1-click download for `LFM2.5-1.2B` EN/DE or `Qwen2.5-Coder-1.5B` Apache-2.0 — strictly grounded on deterministic verdicts).
+- **Proactive Landlock Vault Shield**: 1-click per-app kernel Landlock isolation (Chrome, Firefox, LibreOffice, PDF viewers, etc.) that lets apps run normally while physically blocking kernel reads/writes to 26 Credential Vault (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, keyrings) and Persistence (`~/.config/autostart`, `~/.config/systemd`, `~/.local/bin`, `~/.bashrc`) targets.
+- **Live Process ↔ Network Attack Graph & Outbound Guard**: unprivileged Process ↔ Socket ↔ Destination correlation enabled by default in `Monitor` mode (works on `.deb`, `.AppImage`, and Flatpak) with live eBPF/BTF/BPF-LSM sensor readiness, per-app `Allow` / `Block` controls, and a 1-click `Enforce` toggle.
+- **On-demand & drag-and-drop scanning + Quarantine vault**: drop files/folders anywhere, inspect or restore XOR-masked (`SCQR`) isolated files, and verify upstream SHA-256 / git-SHA / CVD feed integrity.
+- **Expanded watch folders & three themes**: watches `~/Downloads`, `~/Desktop`, `~/.config/autostart`, `~/.config/systemd/user`, `~/.local/bin`, and `/tmp` (`O_NOFOLLOW` + UID filtering); **Elevated Slate** (default dark), **Native Graphite**, and **Daylight Light** with Wayland CSD, X11, and Windows support.
 
 ## Installation
 
@@ -116,7 +122,7 @@ scour-desktop
 
 | Key | Action |
 | :--- | :--- |
-| `1` – `4` | Switch between Overview, Quarantine, Activity, and Protection |
+| `1` – `5` | Switch between Overview, Quarantine, Activity, Protection, and Immune & EDR |
 | `r` | Refresh agent state |
 | `Esc` | Dismiss banner or cancel pending delete |
 | `Ctrl+W` / `Ctrl+Q` | Close window |
@@ -140,7 +146,7 @@ cargo build --release --no-default-features
 
 ## Releases
 
-Pushing a version tag (e.g. `git tag v0.5.0 && git push origin v0.5.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes `.deb`, `.AppImage`, `.tar.gz`, Windows `.zip`, and `SHA256SUMS.txt` to GitHub Releases.
+Pushing a version tag (e.g. `git tag v0.8.0 && git push origin v0.8.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes `.deb`, `.AppImage`, `.flatpak` (with built-in `freshclam`), `.tar.gz`, Windows `.zip`, `SHA256SUMS.txt` to GitHub Releases, and updates the signed GitHub Pages APT repository.
 
 ## License
 

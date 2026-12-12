@@ -56,6 +56,21 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.8.0" date="2026-12-12">
+      <description>
+        <p>
+          Next-wave pure-Rust security suite with zero new engine crates: embedded 71.3 KiB Int8
+          MalConv-Nano Multi-Scale Gated 1D Byte-CNN (Quad-Family ML, AVX2+SSE4.1 SIMD, 0.99764
+          binary-30k test ROC-AUC, 0/1,464 Ubuntu ELF FP), pure-Rust zero-OS-execution x86_64
+          decrypt-loop micro-emulator (20/20 XOR-crypter IOC recovery in &lt;1 ms), Content Disarm
+          &amp; Reconstruction (POST /sanitize &amp; scour sanitize), AI/RAG Prompt-Injection &amp;
+          Unicode Stego Firewall, Proactive Linux Landlock Vault Shield (1-click per-app kernel
+          isolation for ~/.ssh, ~/.aws, ~/.gnupg, keyrings &amp; persistence paths), live
+          unprivileged Process-Network Attack Graph &amp; Outbound Guard with eBPF/BTF/BPF-LSM
+          probe, and strictly opt-in On-Device AI Threat Analyst (LFM2.5-1.2B / Qwen2.5-Coder-1.5B).
+        </p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-12">
       <description>
         <p>
