@@ -62,10 +62,10 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
         summary: "Live malware hashes from abuse.ch (requires ABUSECH_AUTH_KEY)",
     },
     FeedCatalogItem {
-        id: "ember-ml",
-        name: "EMBER2024 Static ML",
+        id: "scour-ml",
+        name: "Scour-ML v2 Static ML",
         license: "Apache-2.0",
-        summary: "7-specialist zero-day GBDT models (Win32, Win64, .NET, ELF, PDF, APK + built-in Script)",
+        summary: "Scour-trained 7-specialist zero-day GBDT suite (Win32, Win64, .NET, ELF, PDF, APK, Script)",
     },
 ];
 
@@ -842,7 +842,7 @@ pub fn start_local_agent(endpoint: &AgentEndpoint) -> Result<String> {
         .arg(data_dir.join("feeds"))
         .arg("--quarantine-dir")
         .arg(data_dir.join("quarantine"))
-        .args(["--feeds", "clamav,eset,yara-forge"])
+        .args(["--feeds", "clamav,eset,yara-forge,scour-ml"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
