@@ -65,7 +65,7 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
         id: "ember-ml",
         name: "EMBER2024 Static ML",
         license: "Apache-2.0",
-        summary: "6-specialist zero-day GBDT models (Win32, Win64, .NET, ELF, PDF, APK)",
+        summary: "7-specialist zero-day GBDT models (Win32, Win64, .NET, ELF, PDF, APK + built-in Script)",
     },
 ];
 
@@ -115,7 +115,243 @@ pub struct AgentStatus {
     #[serde(default)]
     pub ml_models: Vec<String>,
     #[serde(default)]
+    pub immune_traps_enabled: bool,
+    #[serde(default)]
+    pub traps_armed: usize,
+    #[serde(default)]
+    pub timemachine_enabled: bool,
+    #[serde(default)]
+    pub timemachine_snapshots: usize,
+    #[serde(default)]
+    pub timemachine_endangered: usize,
+    #[serde(default)]
+    pub edr_enabled: bool,
+    #[serde(default)]
+    pub edr_alerts: usize,
+    #[serde(default)]
+    pub vaccines_count: usize,
+    #[serde(default)]
+    pub ai_soc_configured: bool,
+    #[serde(default)]
     pub feed_status: Vec<FeedStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct TrapInfo {
+    pub path: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub intact: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ImmuneTrapsStatus {
+    #[serde(default)]
+    pub armed: usize,
+    #[serde(default)]
+    pub intact: usize,
+    #[serde(default)]
+    pub tripped: usize,
+    #[serde(default)]
+    pub traps: Vec<TrapInfo>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct TimeMachineStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub snapshots: usize,
+    #[serde(default)]
+    pub endangered: usize,
+    #[serde(default)]
+    pub vault_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ProcessFinding {
+    pub pid: u32,
+    #[serde(default)]
+    pub ppid: u32,
+    #[serde(default)]
+    pub comm: String,
+    #[serde(default)]
+    pub parent_comm: String,
+    #[serde(default)]
+    pub exe: String,
+    #[serde(default)]
+    pub cmdline: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub score: u32,
+    #[serde(default)]
+    pub frozen: bool,
+    #[serde(default)]
+    pub signals: Vec<String>,
+    #[serde(default)]
+    pub timestamp: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct MemScanHit {
+    pub pid: u32,
+    #[serde(default)]
+    pub comm: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub bytes_scanned: usize,
+    #[serde(default)]
+    pub matches: Vec<String>,
+    #[serde(default)]
+    pub ml_score: Option<f32>,
+    #[serde(default)]
+    pub ml_indicator: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct MemScanResponse {
+    pub pid: u32,
+    #[serde(default)]
+    pub hits: Vec<MemScanHit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct RollbackReceipt {
+    #[serde(default)]
+    pub restored: usize,
+    #[serde(default)]
+    pub failed: usize,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct DetonationReport {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub verdict: String,
+    #[serde(default)]
+    pub score: u32,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub sandbox_backend: String,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub exec_spawns: Vec<String>,
+    #[serde(default)]
+    pub network_attempts: Vec<String>,
+    #[serde(default)]
+    pub honey_touched: Vec<String>,
+    #[serde(default)]
+    pub dropped_files: Vec<String>,
+    #[serde(default)]
+    pub dropped_hits: Vec<String>,
+    #[serde(default)]
+    pub signals: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct CveFinding {
+    pub package: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub vuln_ids: Vec<String>,
+    #[serde(default)]
+    pub patch_cmd: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct HygieneIssue {
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub remediation: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PostureReport {
+    #[serde(default)]
+    pub scanned_packages: usize,
+    #[serde(default)]
+    pub vulnerable_count: usize,
+    #[serde(default)]
+    pub vulnerable_packages: Vec<CveFinding>,
+    #[serde(default)]
+    pub listening_ports: Vec<String>,
+    #[serde(default)]
+    pub hygiene_issues: Vec<HygieneIssue>,
+    #[serde(default)]
+    pub virtual_patches: Vec<String>,
+    #[serde(default)]
+    pub osv_checked: bool,
+    #[serde(default)]
+    pub timestamp: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct VaccineArtifact {
+    pub rule_name: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub blake3: String,
+    #[serde(default)]
+    pub tlsh: Option<String>,
+    #[serde(default)]
+    pub anchors: usize,
+    #[serde(default)]
+    pub verified_zero_fp: bool,
+    #[serde(default)]
+    pub clean_corpus_checked: usize,
+    #[serde(default)]
+    pub saved_path: Option<String>,
+    #[serde(default)]
+    pub yara_rule: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SocDossier {
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub mitre_tactics: Vec<String>,
+    #[serde(default)]
+    pub recommendations: Vec<String>,
+    #[serde(default)]
+    pub llm_used: bool,
+    #[serde(default)]
+    pub llm_model: Option<String>,
+    #[serde(default)]
+    pub llm_analysis: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ImmuneSnapshot {
+    #[serde(default)]
+    pub traps: ImmuneTrapsStatus,
+    #[serde(default)]
+    pub timemachine: TimeMachineStatus,
+    #[serde(default)]
+    pub edr_findings: Vec<ProcessFinding>,
+    #[serde(default)]
+    pub vaccines_count: usize,
+    #[serde(default)]
+    pub vaccines: Vec<String>,
+    #[serde(default)]
+    pub last_posture: Option<PostureReport>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -162,6 +398,18 @@ pub struct AgentEvent {
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub comm: Option<String>,
+    #[serde(default)]
+    pub score: Option<u32>,
+    #[serde(default)]
+    pub restored: Option<usize>,
+    #[serde(default)]
+    pub rule_name: Option<String>,
+    #[serde(default)]
+    pub signals: Vec<String>,
+    #[serde(default)]
     pub timestamp: u64,
 }
 
@@ -177,6 +425,16 @@ pub struct AgentConfigView {
     pub desktop_notifications: bool,
     #[serde(default = "default_true")]
     pub ml_enabled: bool,
+    #[serde(default = "default_true")]
+    pub immune_traps_enabled: bool,
+    #[serde(default = "default_true")]
+    pub timemachine_enabled: bool,
+    #[serde(default = "default_true")]
+    pub edr_enabled: bool,
+    #[serde(default)]
+    pub llm_url: Option<String>,
+    #[serde(default)]
+    pub llm_model: Option<String>,
     pub watch_paths: Vec<String>,
     pub excludes: Vec<String>,
     pub feeds: Vec<String>,
@@ -189,6 +447,11 @@ impl Default for AgentConfigView {
             policy_strict: false,
             desktop_notifications: true,
             ml_enabled: true,
+            immune_traps_enabled: true,
+            timemachine_enabled: true,
+            edr_enabled: true,
+            llm_url: None,
+            llm_model: None,
             watch_paths: Vec::new(),
             excludes: Vec::new(),
             feeds: Vec::new(),
@@ -212,6 +475,7 @@ pub struct AgentSnapshot {
     pub quarantine: Vec<QuarantineEntry>,
     pub events: Vec<AgentEvent>,
     pub config: AgentConfigView,
+    pub immune: ImmuneSnapshot,
     pub active_scan: Option<ActiveScanProgress>,
 }
 
@@ -224,6 +488,7 @@ impl AgentSnapshot {
             && self.quarantine == other.quarantine
             && self.events == other.events
             && self.config == other.config
+            && self.immune == other.immune
             && self.active_scan == other.active_scan
             && self.status.status == other.status.status
             && self.status.version == other.status.version
@@ -247,6 +512,15 @@ impl AgentSnapshot {
             && self.status.ml_enabled == other.status.ml_enabled
             && self.status.ml_loaded == other.status.ml_loaded
             && self.status.ml_models == other.status.ml_models
+            && self.status.immune_traps_enabled == other.status.immune_traps_enabled
+            && self.status.traps_armed == other.status.traps_armed
+            && self.status.timemachine_enabled == other.status.timemachine_enabled
+            && self.status.timemachine_snapshots == other.status.timemachine_snapshots
+            && self.status.timemachine_endangered == other.status.timemachine_endangered
+            && self.status.edr_enabled == other.status.edr_enabled
+            && self.status.edr_alerts == other.status.edr_alerts
+            && self.status.vaccines_count == other.status.vaccines_count
+            && self.status.ai_soc_configured == other.status.ai_soc_configured
             && self.status.feed_status == other.status.feed_status
     }
 }
@@ -260,6 +534,7 @@ impl Default for AgentSnapshot {
             quarantine: Vec::new(),
             events: Vec::new(),
             config: AgentConfigView::default(),
+            immune: ImmuneSnapshot::default(),
             active_scan: None,
         }
     }
@@ -600,8 +875,8 @@ fn unix_http_request(
 
     let mut stream = UnixStream::connect(sock)
         .with_context(|| format!("connecting to unix://{}", sock.display()))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
 
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
     if let Some(k) = api_key {
@@ -733,7 +1008,7 @@ impl AgentClient {
         let endpoint = AgentEndpoint::parse(&base_url);
         let display_url = endpoint.display_url();
         let http: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .build()
             .into();
@@ -905,7 +1180,12 @@ impl AgentClient {
                     && prev.status.signatures == status.signatures
                     && prev.status.db_version == status.db_version
                     && prev.status.scanner_healthy == status.scanner_healthy
-                    && prev.status.sandbox == status.sandbox;
+                    && prev.status.sandbox == status.sandbox
+                    && prev.status.traps_armed == status.traps_armed
+                    && prev.status.timemachine_snapshots == status.timemachine_snapshots
+                    && prev.status.timemachine_endangered == status.timemachine_endangered
+                    && prev.status.edr_alerts == status.edr_alerts
+                    && prev.status.vaccines_count == status.vaccines_count;
                 if summary_unchanged {
                     AgentSnapshot {
                         connected: true,
@@ -914,6 +1194,7 @@ impl AgentClient {
                         quarantine: prev.quarantine.clone(),
                         events: prev.events.clone(),
                         config: prev.config.clone(),
+                        immune: prev.immune.clone(),
                         active_scan: prev.active_scan.clone(),
                     }
                 } else {
@@ -938,6 +1219,7 @@ impl AgentClient {
             self.get_json("/agent/events/recent").unwrap_or_default();
         events.reverse();
         let config = self.get_json("/agent/config").unwrap_or_default();
+        let immune = self.get_json("/agent/immune").unwrap_or_default();
         AgentSnapshot {
             connected: true,
             error: None,
@@ -945,6 +1227,7 @@ impl AgentClient {
             quarantine,
             events,
             config,
+            immune,
             active_scan: prev_scan,
         }
     }
@@ -1038,6 +1321,94 @@ impl AgentClient {
     pub fn patch_ml_enabled(&self, enabled: bool) -> Result<()> {
         let body = serde_json::json!({ "ml_enabled": enabled }).to_string();
         self.patch_json("/agent/config", &body)
+    }
+
+    pub fn patch_immune_toggles(
+        &self,
+        immune_traps_enabled: bool,
+        timemachine_enabled: bool,
+        edr_enabled: bool,
+    ) -> Result<()> {
+        let body = serde_json::json!({
+            "immune_traps_enabled": immune_traps_enabled,
+            "timemachine_enabled": timemachine_enabled,
+            "edr_enabled": edr_enabled
+        })
+        .to_string();
+        self.patch_json("/agent/config", &body)
+    }
+
+    pub fn arm_immune_traps(&self) -> Result<ImmuneTrapsStatus> {
+        let txt = self.post_json("/agent/immune/arm", "{}")?;
+        serde_json::from_str(&txt).context("decoding /agent/immune/arm response")
+    }
+
+    pub fn verify_immune_traps(&self) -> Result<bool> {
+        let txt = self.post_json("/agent/immune/verify", "{\"freeze\":false}")?;
+        let v: serde_json::Value = serde_json::from_str(&txt).context("decoding verify")?;
+        Ok(v.get("ok").and_then(|b| b.as_bool()).unwrap_or(true))
+    }
+
+    pub fn rollback_timemachine(&self, include_modified: bool) -> Result<RollbackReceipt> {
+        let body = serde_json::json!({ "include_modified": include_modified }).to_string();
+        let txt = self.post_json("/agent/rollback", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/rollback response")
+    }
+
+    pub fn scan_edr_processes(&self) -> Result<Vec<ProcessFinding>> {
+        self.get_json("/agent/edr/processes")
+    }
+
+    pub fn control_edr_process(&self, pid: u32, action: &str) -> Result<String> {
+        let body = serde_json::json!({ "pid": pid, "action": action }).to_string();
+        let txt = self.post_json("/agent/edr/process", &body)?;
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        Ok(v.get("result")
+            .and_then(|s| s.as_str())
+            .unwrap_or("ok")
+            .to_string())
+    }
+
+    pub fn memscan_process(&self, pid: u32) -> Result<MemScanResponse> {
+        let body = serde_json::json!({ "pid": pid }).to_string();
+        let txt = self.post_json("/agent/edr/memscan", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/edr/memscan response")
+    }
+
+    pub fn detonate_path(&self, path: &str, timeout_ms: u64) -> Result<DetonationReport> {
+        let body = serde_json::json!({ "path": path, "timeout_ms": timeout_ms }).to_string();
+        let txt = self.post_json("/agent/detonate", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/detonate response")
+    }
+
+    pub fn detonate_quarantine(
+        &self,
+        quarantine_id: &str,
+        timeout_ms: u64,
+    ) -> Result<DetonationReport> {
+        let body =
+            serde_json::json!({ "quarantine_id": quarantine_id, "timeout_ms": timeout_ms })
+                .to_string();
+        let txt = self.post_json("/agent/detonate", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/detonate response")
+    }
+
+    pub fn audit_posture(&self, offline: bool) -> Result<PostureReport> {
+        let body = serde_json::json!({ "offline": offline }).to_string();
+        let txt = self.post_json("/agent/posture/audit", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/posture/audit response")
+    }
+
+    pub fn synthesize_vaccine_quarantine(&self, quarantine_id: &str) -> Result<VaccineArtifact> {
+        let body = serde_json::json!({ "quarantine_id": quarantine_id, "verify": true }).to_string();
+        let txt = self.post_json("/agent/vaccine", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/vaccine response")
+    }
+
+    pub fn analyze_soc_quarantine(&self, quarantine_id: &str) -> Result<SocDossier> {
+        let body = serde_json::json!({ "quarantine_id": quarantine_id }).to_string();
+        let txt = self.post_json("/agent/soc", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/soc response")
     }
 }
 
@@ -1203,6 +1574,22 @@ mod tests {
         let qs: Vec<QuarantineEntry> = serde_json::from_str(q_json).unwrap();
         assert_eq!(qs.len(), 1);
         assert_eq!(qs[0].matches, vec!["Eicar-Test-Signature"]);
+
+        let imm_json = r#"{"traps":{"armed":5,"intact":5,"tripped":0,"traps":[{"path":"/home/u/Downloads/.00_scour_canary_ledger.pdf","kind":"ransomware_canary_pdf","intact":true}]},"timemachine":{"enabled":true,"snapshots":42,"endangered":0,"vault_bytes":65536},"edr_findings":[],"vaccines_count":2,"vaccines":["Scour_Vaccine_abc.yar"],"last_posture":null}"#;
+        let imm: ImmuneSnapshot = serde_json::from_str(imm_json).unwrap();
+        assert_eq!(imm.traps.armed, 5);
+        assert_eq!(imm.timemachine.snapshots, 42);
+        assert_eq!(imm.vaccines_count, 2);
+
+        let det_json = r#"{"path":"/tmp/x.sh","verdict":"malicious","score":100,"elapsed_ms":112,"sandbox_backend":"bwrap+strace","timed_out":false,"exec_spawns":[],"network_attempts":[],"honey_touched":["read ~/.ssh/id_ed25519"],"dropped_files":["tmp/exfil.txt"],"dropped_hits":[],"signals":["1 honey access"]}"#;
+        let det: DetonationReport = serde_json::from_str(det_json).unwrap();
+        assert_eq!(det.verdict, "malicious");
+        assert_eq!(det.score, 100);
+
+        let soc_json = r#"{"severity":"high","summary":"Detected ML.ZeroDay.Script","mitre_tactics":["TA0011 Command and Control"],"recommendations":["Keep isolated"],"llm_used":false,"llm_model":null,"llm_analysis":null}"#;
+        let soc: SocDossier = serde_json::from_str(soc_json).unwrap();
+        assert_eq!(soc.severity, "high");
+        assert!(!soc.llm_used);
     }
 
     #[test]

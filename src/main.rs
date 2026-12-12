@@ -5,8 +5,9 @@ mod icons;
 mod theme;
 
 use api::{
-    ActiveScanProgress, AgentClient, AgentEvent, AgentSnapshot, FEED_CATALOG, QuarantineEntry,
-    format_bytes, format_count, format_relative_time, format_uptime,
+    ActiveScanProgress, AgentClient, AgentEvent, AgentSnapshot, DetonationReport, FEED_CATALOG,
+    MemScanResponse, QuarantineEntry, SocDossier, VaccineArtifact, format_bytes, format_count,
+    format_relative_time, format_uptime,
 };
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, Corners, CursorStyle, Decorations, ExternalPaths,
@@ -31,6 +32,7 @@ const TITLEBAR_HEIGHT: Pixels = px(34.0);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Overview,
+    Immune,
     Quarantine,
     Activity,
     Protection,
@@ -40,6 +42,7 @@ impl Tab {
     fn from_name(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "overview" => Some(Self::Overview),
+            "immune" | "edr" | "defense" => Some(Self::Immune),
             "quarantine" => Some(Self::Quarantine),
             "activity" => Some(Self::Activity),
             "protection" | "feeds" => Some(Self::Protection),
@@ -99,6 +102,10 @@ impl WakeSignal {
 struct SharedState {
     snapshot: Mutex<Arc<AgentSnapshot>>,
     banner: Mutex<Option<(bool, String)>>,
+    detonation: Mutex<Option<DetonationReport>>,
+    soc_dossier: Mutex<Option<(String, SocDossier)>>,
+    vaccine: Mutex<Option<VaccineArtifact>>,
+    memscan: Mutex<Option<MemScanResponse>>,
     last_progress_wake: Mutex<Option<Instant>>,
     notifications_enabled: AtomicBool,
     wake: WakeSignal,
@@ -127,6 +134,34 @@ impl SharedState {
         if let Ok(mut b) = self.banner.lock() {
             *b = None;
         }
+    }
+
+    fn set_detonation(&self, rep: DetonationReport) {
+        if let Ok(mut g) = self.detonation.lock() {
+            *g = Some(rep);
+        }
+        self.wake.notify();
+    }
+
+    fn set_soc_dossier(&self, label: String, d: SocDossier) {
+        if let Ok(mut g) = self.soc_dossier.lock() {
+            *g = Some((label, d));
+        }
+        self.wake.notify();
+    }
+
+    fn set_vaccine(&self, v: VaccineArtifact) {
+        if let Ok(mut g) = self.vaccine.lock() {
+            *g = Some(v);
+        }
+        self.wake.notify();
+    }
+
+    fn set_memscan(&self, m: MemScanResponse) {
+        if let Ok(mut g) = self.memscan.lock() {
+            *g = Some(m);
+        }
+        self.wake.notify();
     }
 
     fn update_scan_progress(&self, prog: ActiveScanProgress) {
@@ -210,6 +245,11 @@ struct ScourApp {
     shared: Arc<SharedState>,
     snap: Arc<AgentSnapshot>,
     banner: Option<(bool, String)>,
+    detonation: Option<DetonationReport>,
+    soc_dossier: Option<(String, SocDossier)>,
+    vaccine: Option<VaccineArtifact>,
+    memscan: Option<MemScanResponse>,
+    show_all_traps: bool,
     prefs: DesktopPrefs,
     tab: Tab,
     activity_filter: ActivityFilter,
@@ -237,6 +277,10 @@ impl ScourApp {
         let shared = Arc::new(SharedState {
             snapshot: Mutex::new(Arc::clone(&init_snap)),
             banner: Mutex::new(None),
+            detonation: Mutex::new(None),
+            soc_dossier: Mutex::new(None),
+            vaccine: Mutex::new(None),
+            memscan: Mutex::new(None),
             last_progress_wake: Mutex::new(None),
             notifications_enabled: AtomicBool::new(prefs.notifications),
             wake: WakeSignal::new(),
@@ -337,6 +381,31 @@ impl ScourApp {
                         );
                         sse_shared.refresh(&sse_client);
                     }
+                    "canary_trip" => {
+                        let p = ev.path.as_deref().unwrap_or("trap");
+                        sse_shared.set_banner(
+                            false,
+                            format!("IMMUNE TRAP TRIPPED at {p} — offending process frozen"),
+                        );
+                        sse_shared.refresh(&sse_client);
+                    }
+                    "ransomware_burst" => {
+                        sse_shared.set_banner(
+                            false,
+                            "Ransomware mass-encryption burst detected — Time-Machine active".into(),
+                        );
+                        sse_shared.refresh(&sse_client);
+                    }
+                    "edr_alert" => {
+                        let pid = ev.pid.unwrap_or(0);
+                        let comm = ev.comm.as_deref().unwrap_or("process");
+                        let sc = ev.score.unwrap_or(0);
+                        sse_shared.set_banner(
+                            false,
+                            format!("EDR Alert: PID {pid} ({comm}) behavioral score {sc}"),
+                        );
+                        sse_shared.refresh(&sse_client);
+                    }
                     "update_complete" => {
                         if ev.ok.unwrap_or(false) {
                             sse_shared.set_banner(
@@ -383,10 +452,18 @@ impl ScourApp {
             ui_shared.wake.wait().await;
             let next_snap = ui_shared.snapshot();
             let next_banner = ui_shared.banner();
+            let next_det = ui_shared.detonation.lock().ok().and_then(|g| g.clone());
+            let next_soc = ui_shared.soc_dossier.lock().ok().and_then(|g| g.clone());
+            let next_vac = ui_shared.vaccine.lock().ok().and_then(|g| g.clone());
+            let next_mem = ui_shared.memscan.lock().ok().and_then(|g| g.clone());
             if this
                 .update(cx, |this, cx| {
                     this.snap = next_snap;
                     this.banner = next_banner;
+                    this.detonation = next_det;
+                    this.soc_dossier = next_soc;
+                    this.vaccine = next_vac;
+                    this.memscan = next_mem;
                     cx.notify();
                 })
                 .is_err()
@@ -401,6 +478,11 @@ impl ScourApp {
             shared,
             snap: init_snap,
             banner: None,
+            detonation: None,
+            soc_dossier: None,
+            vaccine: None,
+            memscan: None,
+            show_all_traps: false,
             prefs,
             tab: initial_tab,
             activity_filter: ActivityFilter::All,
@@ -520,6 +602,47 @@ impl ScourApp {
         .detach();
     }
 
+    fn open_detonate_picker(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select a file to detonate inside Scour's 500ms networkless micro-sandbox".into()),
+        });
+        let client = self.client.clone();
+        let shared = self.shared.clone();
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(first) = paths.first()
+            {
+                let p = first.to_string_lossy().into_owned();
+                shared.set_banner(true, format!("Detonating {p} in networkless micro-sandbox..."));
+                std::thread::spawn(move || {
+                    match client.detonate_path(&p, 500) {
+                        Ok(rep) => {
+                            let ok = rep.verdict == "clean";
+                            let msg = format!(
+                                "Micro-sandbox verdict: {} (score {}, {} ms)",
+                                rep.verdict.to_uppercase(),
+                                rep.score,
+                                rep.elapsed_ms
+                            );
+                            shared.set_detonation(rep);
+                            shared.set_banner(ok, msg);
+                        }
+                        Err(e) => shared.set_banner(false, format!("Detonation failed: {e:#}")),
+                    }
+                    shared.refresh(&client);
+                });
+                let _ = this.update(cx, |this, cx| {
+                    this.tab = Tab::Immune;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn open_watch_folder_picker(&mut self, current_paths: Vec<String>, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -610,15 +733,20 @@ impl ScourApp {
                 cx.notify();
             }
             "2" => {
-                self.tab = Tab::Quarantine;
+                self.tab = Tab::Immune;
+                self.pending_delete = None;
                 cx.notify();
             }
             "3" => {
+                self.tab = Tab::Quarantine;
+                cx.notify();
+            }
+            "4" => {
                 self.tab = Tab::Activity;
                 self.pending_delete = None;
                 cx.notify();
             }
-            "4" => {
+            "5" => {
                 self.tab = Tab::Protection;
                 self.pending_delete = None;
                 cx.notify();
@@ -914,10 +1042,25 @@ impl ScourApp {
                                 cx,
                             ))
                             .child(self.nav_button(
+                                "nav-immune",
+                                icons::RADAR,
+                                "Immune & EDR",
+                                "2",
+                                {
+                                    let n = snap.status.edr_alerts
+                                        + snap.status.timemachine_endangered
+                                        + snap.immune.traps.tripped;
+                                    (n > 0).then_some(n)
+                                },
+                                Tab::Immune,
+                                t,
+                                cx,
+                            ))
+                            .child(self.nav_button(
                                 "nav-quarantine",
                                 icons::VAULT,
                                 "Quarantine",
-                                "2",
+                                "3",
                                 Some(snap.quarantine.len()),
                                 Tab::Quarantine,
                                 t,
@@ -927,7 +1070,7 @@ impl ScourApp {
                                 "nav-activity",
                                 icons::ACTIVITY,
                                 "Activity",
-                                "3",
+                                "4",
                                 None,
                                 Tab::Activity,
                                 t,
@@ -937,7 +1080,7 @@ impl ScourApp {
                                 "nav-protection",
                                 icons::SLIDERS,
                                 "Protection",
-                                "4",
+                                "5",
                                 None,
                                 Tab::Protection,
                                 t,
@@ -1487,18 +1630,162 @@ impl ScourApp {
                         "Off".to_string()
                     } else if snap.status.ml_loaded {
                         format!("{} models", snap.status.ml_models.len())
+                    } else if !snap.status.ml_models.is_empty() {
+                        "Script ML".to_string()
                     } else {
                         "Pending".to_string()
                     },
                     if !snap.config.ml_enabled {
                         t.text_muted
-                    } else if snap.status.ml_loaded {
+                    } else if snap.status.ml_loaded || !snap.status.ml_models.is_empty() {
                         t.accent_safe
                     } else {
                         t.accent_warn
                     },
                     t,
                 )),
+        );
+
+        // 2b. 7-Layer Autonomous Immune Status Strip (compact clickable shortcut to Immune & EDR)
+        let traps_tripped = snap.immune.traps.tripped > 0;
+        let tm_endangered = snap.status.timemachine_endangered > 0;
+        let edr_hot = snap.status.edr_alerts > 0;
+        let posture_cves = snap
+            .immune
+            .last_posture
+            .as_ref()
+            .map(|p| p.vulnerable_count);
+        col = col.child(
+            div()
+                .id("overview-immune-strip")
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .px(px(16.))
+                .py(px(11.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(rgb(if traps_tripped || tm_endangered {
+                    t.bg_alert_tint
+                } else {
+                    t.bg_surface
+                }))
+                .border_1()
+                .border_color(rgb(if traps_tripped || tm_endangered {
+                    t.border_alert
+                } else {
+                    t.border_subtle
+                }))
+                .hover(move |s| s.bg(rgb(bg_raised)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tab = Tab::Immune;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .child(icon(
+                                    icons::RADAR,
+                                    15.,
+                                    if traps_tripped || tm_endangered {
+                                        t.accent_alert
+                                    } else {
+                                        t.accent_safe
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_primary))
+                                        .child("Immune"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if traps_tripped {
+                                    t.accent_alert
+                                } else {
+                                    t.text_secondary
+                                }))
+                                .child(if traps_tripped {
+                                    format!("{} tripped", snap.immune.traps.tripped)
+                                } else {
+                                    format!("{} canaries", snap.status.traps_armed)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if tm_endangered {
+                                    t.accent_alert
+                                } else {
+                                    t.text_secondary
+                                }))
+                                .child(if tm_endangered {
+                                    format!("{} endangered", snap.status.timemachine_endangered)
+                                } else {
+                                    format!("{} snapshots", snap.status.timemachine_snapshots)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(if edr_hot {
+                                    t.accent_warn
+                                } else {
+                                    t.text_secondary
+                                }))
+                                .child(if edr_hot {
+                                    format!("{} EDR alerts", snap.status.edr_alerts)
+                                } else {
+                                    "EDR clean".to_string()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(t.text_secondary))
+                                .child(format!(
+                                    "{} vaccine{}",
+                                    snap.status.vaccines_count,
+                                    if snap.status.vaccines_count == 1 { "" } else { "s" }
+                                )),
+                        )
+                        .when_some(posture_cves, |el, cves| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if cves > 0 {
+                                        t.accent_warn
+                                    } else {
+                                        t.accent_safe
+                                    }))
+                                    .child(format!("{cves} CVEs")),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.accent_safe))
+                        .child("Command Center →"),
+                ),
         );
 
         // 3. Tactile Drag-and-Drop Scan Strip
@@ -1744,6 +2031,841 @@ impl ScourApp {
         col
     }
 
+    fn render_immune(
+        &self,
+        snap: &AgentSnapshot,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let bg_raised = t.bg_raised;
+        let bg_hover = t.bg_hover;
+        let accent_alert_btn = t.accent_alert_btn;
+        let accent_alert_btn_hover = t.accent_alert_btn_hover;
+        let ink_on_alert = t.ink_on_alert;
+        let traps = &snap.immune.traps;
+        let tm = &snap.immune.timemachine;
+        let findings = &snap.immune.edr_findings;
+
+        let mut col = div().flex().flex_col().gap(px(18.));
+
+        // Section 1: Active Immune Traps (Layer 3) + Ransomware Time-Machine (Layer 4)
+        let traps_section = {
+            let mut tbl = div()
+                .flex()
+                .flex_col()
+                .rounded(px(8.))
+                .bg(rgb(t.bg_surface))
+                .border_1()
+                .border_color(rgb(if traps.tripped > 0 || tm.endangered > 0 {
+                    t.border_alert
+                } else {
+                    t.border_subtle
+                }));
+
+            // Top summary + action bar
+            tbl = tbl.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(
+                        div()
+                            .min_w(px(220.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Active Canaries & Ransomware Time-Machine"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(format!(
+                                        "{}/{} traps intact ({} tripped)  ·  {} clean snapshots ({}, {} endangered)",
+                                        traps.intact,
+                                        traps.armed,
+                                        traps.tripped,
+                                        tm.snapshots,
+                                        format_bytes(tm.vault_bytes),
+                                        tm.endangered
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("btn-arm-traps")
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .bg(rgb(t.bg_raised))
+                                    .border_1()
+                                    .border_color(rgb(t.border_strong))
+                                    .hover(move |s| s.bg(rgb(bg_hover)))
+                                    .text_xs()
+                                    .text_color(rgb(t.text_primary))
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        this.spawn_bg_action(
+                                            "Re-armed ransomware canaries & honey-credentials".into(),
+                                            |c| {
+                                                c.arm_immune_traps()?;
+                                                Ok(())
+                                            },
+                                        );
+                                    }))
+                                    .child("Re-arm traps"),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-verify-traps")
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .bg(rgb(t.bg_raised))
+                                    .border_1()
+                                    .border_color(rgb(t.border_strong))
+                                    .hover(move |s| s.bg(rgb(bg_hover)))
+                                    .text_xs()
+                                    .text_color(rgb(t.text_primary))
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        let client = this.client.clone();
+                                        let shared = this.shared.clone();
+                                        std::thread::spawn(move || {
+                                            match client.verify_immune_traps() {
+                                                Ok(true) => shared.set_banner(
+                                                    true,
+                                                    "All planted canaries and honey-credentials verified intact".into(),
+                                                ),
+                                                Ok(false) => shared.set_banner(
+                                                    false,
+                                                    "ALERT: One or more immune traps were modified or deleted!".into(),
+                                                ),
+                                                Err(e) => shared.set_banner(false, format!("{e:#}")),
+                                            }
+                                            shared.refresh(&client);
+                                        });
+                                    }))
+                                    .child("Verify"),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-tm-rollback")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .bg(rgb(if tm.endangered > 0 {
+                                        accent_alert_btn
+                                    } else {
+                                        t.bg_raised
+                                    }))
+                                    .border_1()
+                                    .border_color(rgb(if tm.endangered > 0 {
+                                        accent_alert_btn
+                                    } else {
+                                        t.border_strong
+                                    }))
+                                    .hover(move |s| {
+                                        s.bg(rgb(if tm.endangered > 0 {
+                                            accent_alert_btn_hover
+                                        } else {
+                                            bg_hover
+                                        }))
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if tm.endangered > 0 {
+                                        ink_on_alert
+                                    } else {
+                                        t.text_primary
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        let client = this.client.clone();
+                                        let shared = this.shared.clone();
+                                        std::thread::spawn(move || {
+                                            match client.rollback_timemachine(true) {
+                                                Ok(r) => shared.set_banner(
+                                                    r.failed == 0,
+                                                    format!(
+                                                        "Time-Machine rollback: {} file{} restored, {} failed",
+                                                        r.restored,
+                                                        if r.restored == 1 { "" } else { "s" },
+                                                        r.failed
+                                                    ),
+                                                ),
+                                                Err(e) => shared.set_banner(false, format!("Rollback failed: {e:#}")),
+                                            }
+                                            shared.refresh(&client);
+                                        });
+                                    }))
+                                    .child(icon(
+                                        icons::ROTATE_CCW,
+                                        12.,
+                                        if tm.endangered > 0 {
+                                            ink_on_alert
+                                        } else {
+                                            t.accent_safe
+                                        },
+                                    ))
+                                    .child("Time-Machine Rollback"),
+                            ),
+                    ),
+            );
+
+            let trap_limit = if self.show_all_traps {
+                traps.traps.len()
+            } else {
+                3.min(traps.traps.len())
+            };
+            for trap in traps.traps.iter().take(trap_limit) {
+                let kind_label = match trap.kind.as_str() {
+                    "ransomware_canary" => "Canary".to_string(),
+                    "honey_credential" => "Honey-Cred".to_string(),
+                    other => other.to_string(),
+                };
+                tbl = tbl.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .px(px(16.))
+                        .py(px(7.))
+                        .border_t_1()
+                        .border_color(rgb(t.border_subtle))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(rgb(t.text_secondary))
+                                .child(trap.path.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(t.chip_bg))
+                                        .text_xs()
+                                        .text_color(rgb(t.text_muted))
+                                        .child(kind_label),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(rgb(if trap.intact {
+                                            t.bg_safe_tint
+                                        } else {
+                                            t.bg_alert_tint
+                                        }))
+                                        .text_xs()
+                                        .text_color(rgb(if trap.intact {
+                                            t.accent_safe
+                                        } else {
+                                            t.accent_alert
+                                        }))
+                                        .child(if trap.intact { "Intact" } else { "TRIPPED" }),
+                                ),
+                        ),
+                );
+            }
+            if traps.traps.len() > 3 {
+                let extra = traps.traps.len() - 3;
+                let expanded = self.show_all_traps;
+                tbl = tbl.child(
+                    div()
+                        .id("btn-toggle-traps-list")
+                        .px(px(16.))
+                        .py(px(7.))
+                        .border_t_1()
+                        .border_color(rgb(t.border_subtle))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(bg_raised)))
+                        .text_xs()
+                        .text_color(rgb(t.accent_safe))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_all_traps = !this.show_all_traps;
+                            cx.notify();
+                        }))
+                        .child(if expanded {
+                            "Collapse trap list".to_string()
+                        } else {
+                            format!("Show all {} traps (+{extra} more intact)", traps.traps.len())
+                        }),
+                );
+            }
+            tbl
+        };
+        col = col.child(traps_section);
+
+        // Section 2: Behavioral EDR Process Monitor (Layer 2)
+        let mut edr_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(13.))
+                    .child(
+                        div()
+                            .min_w(px(220.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Behavioral EDR Process Monitor"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Scores live /proc process lineages, fileless memfd executions, /tmp interpreters, and reverse shells."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("btn-edr-scan")
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .bg(rgb(t.bg_raised))
+                            .border_1()
+                            .border_color(rgb(t.border_strong))
+                            .hover(move |s| s.bg(rgb(bg_hover)))
+                            .text_xs()
+                            .text_color(rgb(t.text_primary))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.spawn_bg_action(
+                                    "Audited live process tree".into(),
+                                    |c| {
+                                        let _ = c.scan_edr_processes()?;
+                                        Ok(())
+                                    },
+                                );
+                            }))
+                            .child("Scan processes"),
+                    ),
+            );
+
+        if findings.is_empty() {
+            edr_box = edr_box.child(
+                div()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .text_xs()
+                    .text_color(rgb(t.accent_safe))
+                    .child("0 suspicious process lineages detected."),
+            );
+        } else {
+            for (idx, f) in findings.iter().take(12).enumerate() {
+                let pid = f.pid;
+                let is_frozen = f.frozen || f.state == "T" || f.state == "t";
+                let next_act = if is_frozen { "resume" } else { "freeze" };
+                let act_label = if is_frozen { "Resume" } else { "Freeze" };
+                edr_box = edr_box.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .border_t_1()
+                        .border_color(rgb(t.border_subtle))
+                        .child(
+                            div()
+                                .min_w(px(220.))
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if f.score >= 70 {
+                                            t.accent_alert
+                                        } else {
+                                            t.accent_warn
+                                        }))
+                                        .child(format!(
+                                            "PID {} ({} ← {})  ·  score {}  ·  state {}",
+                                            f.pid, f.comm, f.parent_comm, f.score, f.state
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(t.text_primary))
+                                        .child(f.signals.join(" · ")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(t.text_muted))
+                                        .child(f.cmdline.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("edr-freeze-{idx}")))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .bg(rgb(t.bg_raised))
+                                        .border_1()
+                                        .border_color(rgb(t.border_strong))
+                                        .hover(move |s| s.bg(rgb(bg_hover)))
+                                        .text_xs()
+                                        .text_color(rgb(t.text_primary))
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            this.spawn_bg_action(
+                                                format!("Sent {next_act} to PID {pid}"),
+                                                move |c| {
+                                                    let _ = c.control_edr_process(pid, next_act)?;
+                                                    Ok(())
+                                                },
+                                            );
+                                        }))
+                                        .child(act_label),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("edr-mem-{idx}")))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .bg(rgb(t.bg_raised))
+                                        .border_1()
+                                        .border_color(rgb(t.border_strong))
+                                        .hover(move |s| s.bg(rgb(bg_hover)))
+                                        .text_xs()
+                                        .text_color(rgb(t.text_primary))
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            let client = this.client.clone();
+                                            let shared = this.shared.clone();
+                                            std::thread::spawn(move || {
+                                                match client.memscan_process(pid) {
+                                                    Ok(r) => {
+                                                        let n = r.hits.len();
+                                                        shared.set_memscan(r);
+                                                        shared.set_banner(
+                                                            n == 0,
+                                                            format!(
+                                                                "RAM scan PID {pid}: {n} hit{}",
+                                                                if n == 1 { "" } else { "s" }
+                                                            ),
+                                                        );
+                                                    }
+                                                    Err(e) => shared.set_banner(
+                                                        false,
+                                                        format!("RAM scan failed: {e:#}"),
+                                                    ),
+                                                }
+                                            });
+                                        }))
+                                        .child("Scan RAM"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("edr-kill-{idx}")))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .bg(rgb(t.bg_alert_tint))
+                                        .border_1()
+                                        .border_color(rgb(t.border_alert))
+                                        .text_xs()
+                                        .text_color(rgb(t.accent_alert))
+                                        .on_click(cx.listener(move |this, _, _, _| {
+                                            this.spawn_bg_action(
+                                                format!("Terminated PID {pid}"),
+                                                move |c| {
+                                                    let _ = c.control_edr_process(pid, "kill")?;
+                                                    Ok(())
+                                                },
+                                            );
+                                        }))
+                                        .child("Kill"),
+                                ),
+                        ),
+                );
+            }
+        }
+        if let Some(ms) = &self.memscan {
+            edr_box = edr_box.child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .bg(rgb(t.bg_raised))
+                    .text_xs()
+                    .text_color(rgb(if ms.hits.is_empty() {
+                        t.accent_safe
+                    } else {
+                        t.accent_alert
+                    }))
+                    .child(if ms.hits.is_empty() {
+                        format!("RAM Scan PID {}: Clean (no unpacked malicious segments).", ms.pid)
+                    } else {
+                        format!(
+                            "RAM Scan PID {}: {} hit(s) — {}",
+                            ms.pid,
+                            ms.hits.len(),
+                            ms.hits
+                                .iter()
+                                .map(|h| format!("{} {:?}", h.region, h.matches))
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )
+                    }),
+            );
+        }
+        col = col.child(edr_box);
+
+        // Section 3: 60ms Ephemeral Micro-Sandbox Detonator (Layer 5)
+        let mut det_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(13.))
+                    .child(
+                        div()
+                            .min_w(px(220.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .child(icon(icons::CPU, 15., t.accent_safe))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child("Micro-Sandbox Detonator"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Execute untrusted scripts/binaries inside an ephemeral networkless bubblewrap + strace glass box with decoy honey-files."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("btn-detonate-pick")
+                            .flex_shrink_0()
+                            .px(px(11.))
+                            .py(px(6.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .bg(rgb(t.side_scan_bg))
+                            .border_1()
+                            .border_color(rgb(t.side_scan_border))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.side_scan_fg))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_detonate_picker(cx)))
+                            .child("Detonate file..."),
+                    ),
+            );
+        if let Some(det) = &self.detonation {
+            let v_color = match det.verdict.as_str() {
+                "malicious" => t.accent_alert,
+                "suspicious" => t.accent_warn,
+                _ => t.accent_safe,
+            };
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .px(px(16.))
+                .py(px(12.))
+                .border_t_1()
+                .border_color(rgb(t.border_subtle))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(v_color))
+                        .child(format!(
+                            "Verdict: {} (score {})  ·  {} ms  ·  backend: {}  ·  {}",
+                            det.verdict.to_uppercase(),
+                            det.score,
+                            det.elapsed_ms,
+                            det.sandbox_backend,
+                            det.path
+                        )),
+                );
+            if !det.honey_touched.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.accent_alert))
+                        .child(format!("Honey files touched: {}", det.honey_touched.join(", "))),
+                );
+            }
+            if !det.network_attempts.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.accent_warn))
+                        .child(format!("Blocked network calls: {}", det.network_attempts.join(", "))),
+                );
+            }
+            if !det.dropped_files.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.text_secondary))
+                        .child(format!("Dropped files: {}", det.dropped_files.join(", "))),
+                );
+            }
+            if !det.signals.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.text_muted))
+                        .child(det.signals.join(" · ")),
+                );
+            }
+            det_box = det_box.child(body);
+        }
+        col = col.child(det_box);
+
+        // Section 4: Proactive CVE Posture & Landlock Virtual Patching (Layer 6) + Vaccines (Layer 7A)
+        let mut posture_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(13.))
+                    .child(
+                        div()
+                            .min_w(px(220.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Proactive CVE Posture, Virtual Patching & Vaccines"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child(format!(
+                                        "Audits installed packages against OSV.dev, ports & host hygiene · {} verified Auto-YARA vaccine{}",
+                                        snap.immune.vaccines_count,
+                                        if snap.immune.vaccines_count == 1 { "" } else { "s" }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("btn-posture-audit")
+                            .flex_shrink_0()
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .bg(rgb(t.bg_raised))
+                            .border_1()
+                            .border_color(rgb(t.border_strong))
+                            .hover(move |s| s.bg(rgb(bg_hover)))
+                            .text_xs()
+                            .text_color(rgb(t.text_primary))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                let client = this.client.clone();
+                                let shared = this.shared.clone();
+                                shared.set_banner(true, "Running OSV.dev CVE & system hygiene audit...".into());
+                                std::thread::spawn(move || {
+                                    match client.audit_posture(false) {
+                                        Ok(rep) => shared.set_banner(
+                                            rep.vulnerable_count == 0,
+                                            format!(
+                                                "Posture audit complete: {} pkgs checked, {} vulnerable, {} hygiene issue(s)",
+                                                rep.scanned_packages,
+                                                rep.vulnerable_count,
+                                                rep.hygiene_issues.len()
+                                            ),
+                                        ),
+                                        Err(e) => shared.set_banner(false, format!("Posture audit failed: {e:#}")),
+                                    }
+                                    shared.refresh(&client);
+                                });
+                            }))
+                            .child("Run OSV & Posture Audit"),
+                    ),
+            );
+
+        if let Some(p) = &snap.immune.last_posture {
+            let mut pb = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(16.))
+                .py(px(12.))
+                .border_t_1()
+                .border_color(rgb(t.border_subtle))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.text_secondary))
+                        .child(format!(
+                            "Inspected {} packages (OSV={})  ·  {} vulnerable  ·  {} listening ports  ·  {} hygiene issues",
+                            p.scanned_packages,
+                            if p.osv_checked { "checked" } else { "offline" },
+                            p.vulnerable_count,
+                            p.listening_ports.len(),
+                            p.hygiene_issues.len()
+                        )),
+                );
+            for v in p.vulnerable_packages.iter().take(6) {
+                pb = pb.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.accent_warn))
+                        .child(format!(
+                            "CVE: {} {} ({})  →  {}",
+                            v.package,
+                            v.version,
+                            v.vuln_ids.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+                            v.patch_cmd
+                        )),
+                );
+            }
+            for h in p.hygiene_issues.iter().take(5) {
+                pb = pb.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if h.severity == "high" {
+                            t.accent_alert
+                        } else {
+                            t.accent_warn
+                        }))
+                        .child(format!("[{}] {} — {}", h.severity.to_uppercase(), h.title, h.detail)),
+                );
+            }
+            for vp in p.virtual_patches.iter().take(4) {
+                pb = pb.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.accent_safe))
+                        .child(format!("Virtual patch: {vp}")),
+                );
+            }
+            posture_box = posture_box.child(pb);
+        }
+        if !snap.immune.vaccines.is_empty() {
+            posture_box = posture_box.child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .text_xs()
+                    .text_color(rgb(t.accent_safe))
+                    .child(format!(
+                        "Active Auto-YARA vaccines: {}",
+                        snap.immune.vaccines.join(", ")
+                    )),
+            );
+        }
+        col = col.child(posture_box);
+
+        let _ = bg_raised;
+        col
+    }
+
     fn render_quarantine(
         &self,
         snap: &AgentSnapshot,
@@ -1769,6 +2891,167 @@ impl ScourApp {
                     )
                 }),
         );
+
+        // Layer 7B AI SOC Dossier panel (if requested for a quarantined item)
+        if let Some((label, dossier)) = &self.soc_dossier {
+            let sev_col = if dossier.severity == "high" {
+                t.accent_alert
+            } else {
+                t.accent_warn
+            };
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(16.))
+                .py(px(13.))
+                .rounded(px(8.))
+                .bg(rgb(t.bg_surface))
+                .border_1()
+                .border_color(rgb(t.border_strong))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .child(icon(icons::SPARKLES, 15., sev_col))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(format!(
+                                            "AI SOC Threat Dossier — {label} [{}]",
+                                            dossier.severity.to_uppercase()
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("btn-close-soc")
+                                .cursor_pointer()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .text_xs()
+                                .text_color(rgb(t.text_muted))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Ok(mut g) = this.shared.soc_dossier.lock() {
+                                        *g = None;
+                                    }
+                                    this.soc_dossier = None;
+                                    cx.notify();
+                                }))
+                                .child("Close"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.text_primary))
+                        .child(dossier.summary.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.accent_warn))
+                        .child(format!("MITRE ATT&CK: {}", dossier.mitre_tactics.join(" · "))),
+                );
+            for rec in &dossier.recommendations {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(t.text_secondary))
+                        .child(format!("• {rec}")),
+                );
+            }
+            if let Some(llm) = &dossier.llm_analysis {
+                panel = panel.child(
+                    div()
+                        .mt(px(4.))
+                        .p(px(10.))
+                        .rounded(px(6.))
+                        .bg(rgb(t.bg_raised))
+                        .text_xs()
+                        .text_color(rgb(t.text_primary))
+                        .child(format!(
+                            "Local AI ({}): {llm}",
+                            dossier.llm_model.as_deref().unwrap_or("LLM")
+                        )),
+                );
+            }
+            col = col.child(panel);
+        }
+
+        // Layer 7A Auto-YARA Vaccine synthesis receipt (if generated)
+        if let Some(vac) = &self.vaccine {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .rounded(px(8.))
+                    .bg(rgb(if vac.verified_zero_fp {
+                        t.bg_safe_tint
+                    } else {
+                        t.bg_warn_tint
+                    }))
+                    .border_1()
+                    .border_color(rgb(if vac.verified_zero_fp {
+                        t.border_safe
+                    } else {
+                        t.border_warn
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_primary))
+                                    .child(format!(
+                                        "Auto-YARA Vaccine {}  ·  {} rare anchors  ·  Zero-FP Gate: {} ({} clean binaries checked)",
+                                        vac.rule_name,
+                                        vac.anchors,
+                                        if vac.verified_zero_fp { "PASSED" } else { "FAILED" },
+                                        vac.clean_corpus_checked
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-close-vac")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Ok(mut g) = this.shared.vaccine.lock() {
+                                            *g = None;
+                                        }
+                                        this.vaccine = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Dismiss"),
+                            ),
+                    )
+                    .when_some(vac.saved_path.clone(), |el, sp| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(t.text_secondary))
+                                .child(format!("Saved & compiling into engine: {sp}")),
+                        )
+                    }),
+            );
+        }
 
         if snap.quarantine.is_empty() {
             return col.child(
@@ -1825,6 +3108,10 @@ impl ScourApp {
         let id_restore = q.id.clone();
         let id_confirm = q.id.clone();
         let id_arm = q.id.clone();
+        let id_soc = q.id.clone();
+        let id_vac = q.id.clone();
+        let id_det = q.id.clone();
+        let fname_soc = q.filename.clone();
         let confirming = self.pending_delete.as_deref() == Some(q.id.as_str());
         let sigs = if q.matches.is_empty() {
             q.verdict.clone()
@@ -1904,8 +3191,118 @@ impl ScourApp {
             div()
                 .flex_shrink_0()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("soc-{idx}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(t.bg_raised))
+                        .border_1()
+                        .border_color(rgb(t.border_strong))
+                        .hover(move |s| s.bg(rgb(bg_hover)))
+                        .text_xs()
+                        .text_color(rgb(t.text_primary))
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            let id = id_soc.clone();
+                            let label = fname_soc.clone();
+                            let client = this.client.clone();
+                            let shared = this.shared.clone();
+                            std::thread::spawn(move || match client.analyze_soc_quarantine(&id) {
+                                Ok(d) => shared.set_soc_dossier(label, d),
+                                Err(e) => shared.set_banner(false, format!("SOC dossier failed: {e:#}")),
+                            });
+                        }))
+                        .child(icon(icons::SPARKLES, 12., t.accent_safe))
+                        .child("AI SOC"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("vac-{idx}")))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(t.bg_raised))
+                        .border_1()
+                        .border_color(rgb(t.border_strong))
+                        .hover(move |s| s.bg(rgb(bg_hover)))
+                        .text_xs()
+                        .text_color(rgb(t.text_primary))
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            let id = id_vac.clone();
+                            let client = this.client.clone();
+                            let shared = this.shared.clone();
+                            shared.set_banner(true, "Synthesizing & Zero-FP verifying Auto-YARA vaccine...".into());
+                            std::thread::spawn(move || {
+                                match client.synthesize_vaccine_quarantine(&id) {
+                                    Ok(v) => {
+                                        let ok = v.verified_zero_fp;
+                                        let name = v.rule_name.clone();
+                                        shared.set_vaccine(v);
+                                        shared.set_banner(
+                                            ok,
+                                            if ok {
+                                                format!("Created verified Zero-FP vaccine {name}")
+                                            } else {
+                                                format!("Vaccine {name} rejected by Zero-FP gate")
+                                            },
+                                        );
+                                    }
+                                    Err(e) => shared.set_banner(false, format!("Vaccination failed: {e:#}")),
+                                }
+                                shared.refresh(&client);
+                            });
+                        }))
+                        .child("Vaccinate"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("detq-{idx}")))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(t.bg_raised))
+                        .border_1()
+                        .border_color(rgb(t.border_strong))
+                        .hover(move |s| s.bg(rgb(bg_hover)))
+                        .text_xs()
+                        .text_color(rgb(t.text_primary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id_det.clone();
+                            let client = this.client.clone();
+                            let shared = this.shared.clone();
+                            shared.set_banner(true, "Detonating quarantined sample inside networkless micro-sandbox...".into());
+                            std::thread::spawn(move || {
+                                match client.detonate_quarantine(&id, 500) {
+                                    Ok(rep) => {
+                                        let ok = rep.verdict == "clean";
+                                        let msg = format!(
+                                            "Detonation verdict: {} (score {}, {} ms)",
+                                            rep.verdict.to_uppercase(),
+                                            rep.score,
+                                            rep.elapsed_ms
+                                        );
+                                        shared.set_detonation(rep);
+                                        shared.set_banner(ok, msg);
+                                    }
+                                    Err(e) => shared.set_banner(false, format!("Detonation failed: {e:#}")),
+                                }
+                                shared.refresh(&client);
+                            });
+                            this.tab = Tab::Immune;
+                            cx.notify();
+                        }))
+                        .child("Detonate"),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("restore-{idx}")))
@@ -2024,9 +3421,12 @@ impl ScourApp {
     fn event_matches_filter(ev: &AgentEvent, f: ActivityFilter) -> bool {
         match f {
             ActivityFilter::All => true,
-            ActivityFilter::Threats => matches!(ev.kind.as_str(), "detection" | "restored"),
+            ActivityFilter::Threats => matches!(
+                ev.kind.as_str(),
+                "detection" | "restored" | "canary_trip" | "ransomware_burst" | "edr_alert" | "detonation"
+            ),
             ActivityFilter::Scans => matches!(ev.kind.as_str(), "scan_complete" | "scan_progress"),
-            ActivityFilter::Updates => ev.kind == "update_complete",
+            ActivityFilter::Updates => matches!(ev.kind.as_str(), "update_complete" | "vaccine_created" | "timemachine_rollback"),
         }
     }
 
@@ -2249,6 +3649,66 @@ impl ScourApp {
                     "feeds",
                 )
             }
+            "canary_trip" => (
+                icons::SHIELD_ALERT,
+                t.accent_alert,
+                format!(
+                    "IMMUNE TRAP TRIPPED at {}",
+                    ev.path.as_deref().unwrap_or("trap")
+                ),
+                "canary",
+            ),
+            "ransomware_burst" => (
+                icons::SHIELD_ALERT,
+                t.accent_alert,
+                "Ransomware mass high-entropy overwrite burst detected".to_string(),
+                "timemachine",
+            ),
+            "timemachine_rollback" => (
+                icons::ROTATE_CCW,
+                t.accent_safe,
+                format!(
+                    "Time-Machine restored {} clean file(s)",
+                    ev.restored.unwrap_or(0)
+                ),
+                "timemachine",
+            ),
+            "edr_alert" => (
+                icons::RADAR,
+                t.accent_warn,
+                format!(
+                    "EDR PID {} ({}) score {}: {}",
+                    ev.pid.unwrap_or(0),
+                    ev.comm.as_deref().unwrap_or("proc"),
+                    ev.score.unwrap_or(0),
+                    ev.signals.join(", ")
+                ),
+                "edr",
+            ),
+            "detonation" => (
+                icons::CPU,
+                if ev.verdict.as_deref() == Some("clean") {
+                    t.accent_safe
+                } else {
+                    t.accent_alert
+                },
+                format!(
+                    "Micro-sandbox {}: {} (score {})",
+                    ev.verdict.as_deref().unwrap_or("done"),
+                    ev.path.as_deref().unwrap_or(""),
+                    ev.score.unwrap_or(0)
+                ),
+                "sandbox",
+            ),
+            "vaccine_created" => (
+                icons::SPARKLES,
+                t.accent_safe,
+                format!(
+                    "Synthesized Auto-YARA vaccine {}",
+                    ev.rule_name.as_deref().unwrap_or("")
+                ),
+                "vaccine",
+            ),
             other => (
                 icons::ACTIVITY,
                 t.text_muted,
@@ -2411,6 +3871,9 @@ impl ScourApp {
         let cur_auto_q = snap.config.auto_quarantine;
         let cur_strict = snap.config.policy_strict;
         let cur_ml = snap.config.ml_enabled;
+        let cur_traps = snap.config.immune_traps_enabled;
+        let cur_tm = snap.config.timemachine_enabled;
+        let cur_edr = snap.config.edr_enabled;
         let ml_loaded = snap.status.ml_loaded;
         let ml_model_count = snap.status.ml_models.len();
         let cur_feeds = &snap.config.feeds;
@@ -2633,7 +4096,7 @@ impl ScourApp {
                                 div()
                                     .text_xs()
                                     .text_color(rgb(t.text_muted))
-                                    .child("Pure-Rust EMBER2024 GBDT models (Win32, Win64, .NET, ELF, PDF, APK) score unknown files locally in milliseconds."),
+                                    .child("7-specialist pure-Rust GBDT engine (Win32, Win64, .NET, ELF, PDF, APK + built-in Script ML) with Recursive Unpack-Then-Score & Stage-2 Gray-Zone."),
                             ),
                     )
                     .child(
@@ -2654,6 +4117,159 @@ impl ScourApp {
                                         "Disabled AI zero-day detection".into()
                                     },
                                     move |c| c.patch_ml_enabled(next_ml),
+                                );
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Active Immune Traps (Canaries & Honey-Credentials)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Plant zero-FP ransomware canaries and decoy SSH/AWS/wallet credentials with instant SIGSTOP freeze."),
+                            ),
+                    )
+                    .child(
+                        Self::toggle_switch("toggle-immune-traps", cur_traps, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let next = !cur_traps;
+                                this.apply_optimistic(
+                                    |s| {
+                                        s.config.immune_traps_enabled = next;
+                                        s.status.immune_traps_enabled = next;
+                                    },
+                                    cx,
+                                );
+                                this.spawn_bg_action(
+                                    "Updated Active Immune Traps setting".into(),
+                                    move |c| c.patch_immune_toggles(next, cur_tm, cur_edr),
+                                );
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Ransomware Time-Machine"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Bounded BLAKE3 clean document ring buffer with mass-encryption detection & instant atomic rollback."),
+                            ),
+                    )
+                    .child(
+                        Self::toggle_switch("toggle-timemachine", cur_tm, t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                let next = !cur_tm;
+                                this.apply_optimistic(
+                                    |s| {
+                                        s.config.timemachine_enabled = next;
+                                        s.status.timemachine_enabled = next;
+                                    },
+                                    cx,
+                                );
+                                this.spawn_bg_action(
+                                    "Updated Ransomware Time-Machine setting".into(),
+                                    move |c| c.patch_immune_toggles(cur_traps, next, cur_edr),
+                                );
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Behavioral EDR Monitor"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child("Continuously audits /proc process trees for fileless memfd payloads, reverse shells, and credential theft."),
+                            ),
+                    )
+                    .child(
+                        Self::toggle_switch("toggle-edr", cur_edr, t).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let next = !cur_edr;
+                                this.apply_optimistic(
+                                    |s| {
+                                        s.config.edr_enabled = next;
+                                        s.status.edr_enabled = next;
+                                    },
+                                    cx,
+                                );
+                                this.spawn_bg_action(
+                                    "Updated Behavioral EDR Monitor setting".into(),
+                                    move |c| c.patch_immune_toggles(cur_traps, cur_tm, next),
                                 );
                             },
                         )),
@@ -3294,6 +4910,7 @@ impl Render for ScourApp {
         let banner = self.banner.clone();
         let heading = match self.tab {
             Tab::Overview => "Overview",
+            Tab::Immune => "Autonomous Immune System & EDR",
             Tab::Quarantine => "Quarantine vault",
             Tab::Activity => "Activity",
             Tab::Protection => "Protection & settings",
@@ -3414,6 +5031,7 @@ impl Render for ScourApp {
 
         main_col = match self.tab {
             Tab::Overview => main_col.child(self.render_overview(&snap, t, cx)),
+            Tab::Immune => main_col.child(self.render_immune(&snap, t, cx)),
             Tab::Quarantine => main_col.child(self.render_quarantine(&snap, t, cx)),
             Tab::Activity => main_col.child(self.render_activity(&snap, t, cx)),
             Tab::Protection => main_col.child(self.render_protection(&snap, t, cx)),
