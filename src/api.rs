@@ -63,9 +63,9 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
     },
     FeedCatalogItem {
         id: "scour-ml",
-        name: "Scour-ML v2 Static ML",
+        name: "Scour-ML v3 Tri-Family ML",
         license: "Apache-2.0",
-        summary: "Scour-trained 7-specialist zero-day GBDT suite (Win32, Win64, .NET, ELF, PDF, APK, Script)",
+        summary: "Scour-trained 9-specialist zero-day tri-family ML suite (Win32, Win64, .NET, ELF, PDF, APK, PdfStruct, ApkStruct, Script)",
     },
 ];
 
