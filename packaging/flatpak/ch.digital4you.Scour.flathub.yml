@@ -97,7 +97,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/digital4you/scour.git
-        tag: v0.6.0
+        tag: v0.7.0
       - cargo-sources-scour.json
 
   - name: scour-desktop
@@ -122,5 +122,5 @@ modules:
     sources:
       - type: git
         url: https://github.com/digital4you/scour-desktop.git
-        tag: v0.6.0
+        tag: v0.7.0
       - cargo-sources-desktop.json

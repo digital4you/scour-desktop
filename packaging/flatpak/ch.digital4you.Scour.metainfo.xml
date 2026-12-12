@@ -56,6 +56,20 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.7.0" date="2026-12-12">
+      <description>
+        <p>
+          Scour-ML v3.0.0 ("God-Mode") 9-specialist tri-family static ML suite in 100% pure Rust:
+          Stage-1 fast gatekeeper clearing 39.5%-85.4% of clean binaries in ~25 us with 0.00% TPR
+          loss, 6x multi-view and focal-loss LightGBM models, branchless CatBoost oblivious trees,
+          zero-allocation Int8-quantized Residual Tabular MLP, bounded-logit runtime OOD evasion
+          escalation, native PdfStruct (31-dim object graph) and ApkStruct (416-dim AXML manifest
+          permissions) co-specialists, multi-distro Alpine/Go/Rust/musl ELF calibration (0/1,469
+          Ubuntu ELF FP), and upgraded embedded Scour-Script v3 (99.38% adversarial comment-stuffed
+          recall, 0/621 Ubuntu script FP).
+        </p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-12">
       <description>
         <p>
