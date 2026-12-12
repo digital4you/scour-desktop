@@ -354,6 +354,108 @@ pub struct ImmuneSnapshot {
     pub last_posture: Option<PostureReport>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ShieldAppStatus {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub desktop_id: String,
+    #[serde(default)]
+    pub exec: String,
+    pub shielded: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ShieldInventory {
+    #[serde(default)]
+    pub landlock_abi: i32,
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub vault_rules: usize,
+    #[serde(default)]
+    pub apps: Vec<ShieldAppStatus>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct EbpfCapability {
+    #[serde(default)]
+    pub kernel_release: String,
+    #[serde(default)]
+    pub btf_available: bool,
+    #[serde(default)]
+    pub bpf_lsm_enabled: bool,
+    #[serde(default)]
+    pub cap_bpf: bool,
+    #[serde(default)]
+    pub cap_perfmon: bool,
+    #[serde(default)]
+    pub cap_net_admin: bool,
+    #[serde(default)]
+    pub active_sensor: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct NetConnection {
+    pub pid: u32,
+    pub ppid: u32,
+    pub comm: String,
+    #[serde(default)]
+    pub parent_comm: String,
+    #[serde(default)]
+    pub exe: String,
+    pub proto: String,
+    pub local_addr: String,
+    pub remote_addr: String,
+    pub remote_port: u16,
+    pub state: String,
+    pub risk_score: u32,
+    #[serde(default)]
+    pub policy_action: String,
+    #[serde(default)]
+    pub risk_signals: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct AttackGraphSnapshot {
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default)]
+    pub enforcement_mode: String,
+    #[serde(default)]
+    pub ebpf: EbpfCapability,
+    #[serde(default)]
+    pub total_connections: usize,
+    #[serde(default)]
+    pub flagged_connections: usize,
+    #[serde(default)]
+    pub connections: Vec<NetConnection>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct AiModelInfo {
+    pub id: String,
+    pub name: String,
+    pub filename: String,
+    pub size_mb: u32,
+    pub license: String,
+    pub languages: String,
+    pub cpu_tok_s: String,
+    pub summary: String,
+    pub installed: bool,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct AiModelsInventory {
+    #[serde(default)]
+    pub models_dir: String,
+    #[serde(default)]
+    pub llama_cli_available: bool,
+    #[serde(default)]
+    pub models: Vec<AiModelInfo>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct QuarantineEntry {
     pub id: String,
@@ -476,6 +578,9 @@ pub struct AgentSnapshot {
     pub events: Vec<AgentEvent>,
     pub config: AgentConfigView,
     pub immune: ImmuneSnapshot,
+    pub shield: ShieldInventory,
+    pub netgraph: AttackGraphSnapshot,
+    pub ai_models: AiModelsInventory,
     pub active_scan: Option<ActiveScanProgress>,
 }
 
@@ -489,6 +594,10 @@ impl AgentSnapshot {
             && self.events == other.events
             && self.config == other.config
             && self.immune == other.immune
+            && self.shield == other.shield
+            && self.netgraph.connections == other.netgraph.connections
+            && self.netgraph.enforcement_mode == other.netgraph.enforcement_mode
+            && self.ai_models == other.ai_models
             && self.active_scan == other.active_scan
             && self.status.status == other.status.status
             && self.status.version == other.status.version
@@ -535,6 +644,9 @@ impl Default for AgentSnapshot {
             events: Vec::new(),
             config: AgentConfigView::default(),
             immune: ImmuneSnapshot::default(),
+            shield: ShieldInventory::default(),
+            netgraph: AttackGraphSnapshot::default(),
+            ai_models: AiModelsInventory::default(),
             active_scan: None,
         }
     }
@@ -1195,6 +1307,9 @@ impl AgentClient {
                         events: prev.events.clone(),
                         config: prev.config.clone(),
                         immune: prev.immune.clone(),
+                        shield: prev.shield.clone(),
+                        netgraph: prev.netgraph.clone(),
+                        ai_models: prev.ai_models.clone(),
                         active_scan: prev.active_scan.clone(),
                     }
                 } else {
@@ -1220,6 +1335,9 @@ impl AgentClient {
         events.reverse();
         let config = self.get_json("/agent/config").unwrap_or_default();
         let immune = self.get_json("/agent/immune").unwrap_or_default();
+        let shield = self.get_json("/agent/shield").unwrap_or_default();
+        let netgraph = self.get_json("/agent/netgraph").unwrap_or_default();
+        let ai_models = self.get_json("/agent/ai-models").unwrap_or_default();
         AgentSnapshot {
             connected: true,
             error: None,
@@ -1228,6 +1346,9 @@ impl AgentClient {
             events,
             config,
             immune,
+            shield,
+            netgraph,
+            ai_models,
             active_scan: prev_scan,
         }
     }
@@ -1409,6 +1530,37 @@ impl AgentClient {
         let body = serde_json::json!({ "quarantine_id": quarantine_id }).to_string();
         let txt = self.post_json("/agent/soc", &body)?;
         serde_json::from_str(&txt).context("decoding /agent/soc response")
+    }
+
+    pub fn set_app_shield(&self, app: &str, enable: bool) -> Result<()> {
+        let body = serde_json::json!({ "app": app, "enable": enable }).to_string();
+        let _ = self.post_json("/agent/shield", &body)?;
+        Ok(())
+    }
+
+    pub fn set_netgraph_policy(
+        &self,
+        enforcement_mode: Option<&str>,
+        app: Option<&str>,
+        action: Option<&str>,
+    ) -> Result<()> {
+        let mut map = serde_json::Map::new();
+        if let Some(m) = enforcement_mode {
+            map.insert("enforcement_mode".into(), serde_json::json!(m));
+        }
+        if let (Some(a), Some(act)) = (app, action) {
+            map.insert("app".into(), serde_json::json!(a));
+            map.insert("action".into(), serde_json::json!(act));
+        }
+        let body = serde_json::Value::Object(map).to_string();
+        let _ = self.post_json("/agent/netgraph/policy", &body)?;
+        Ok(())
+    }
+
+    pub fn manage_ai_model(&self, id: &str, action: &str) -> Result<()> {
+        let body = serde_json::json!({ "id": id, "action": action }).to_string();
+        let _ = self.post_json("/agent/ai-models", &body)?;
+        Ok(())
     }
 }
 

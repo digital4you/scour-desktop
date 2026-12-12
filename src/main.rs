@@ -2862,6 +2862,364 @@ impl ScourApp {
         }
         col = col.child(posture_box);
 
+        // Section 4: Proactive Landlock Vault Shield (Per-App Kernel Isolation)
+        let mut shield_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Landlock Vault Shield (Proactive Zero-Day Isolation)"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(format!(
+                                        "Kernel Landlock v{}  ·  {} protected credential & persistence rules (~/.ssh, ~/.aws, ~/.gnupg, autostart)",
+                                        snap.shield.landlock_abi, snap.shield.vault_rules
+                                    )),
+                            ),
+                    ),
+            );
+        if snap.shield.apps.is_empty() {
+            shield_box = shield_box.child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .text_xs()
+                    .text_color(rgb(t.text_muted))
+                    .child("No known high-risk desktop launchers detected (use `scour shield --profile vault -- <cmd>` in terminal)."),
+            );
+        } else {
+            for (idx, app) in snap.shield.apps.iter().enumerate() {
+                let app_id = app.id.clone();
+                let app_name = app.name.clone();
+                let next_state = !app.shielded;
+                shield_box = shield_box.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .px(px(16.))
+                        .py(px(9.))
+                        .border_t_1()
+                        .border_color(rgb(t.border_subtle))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(format!("{}  ·  {}", app.name, app.category)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(t.text_muted))
+                                        .child(app.desktop_id.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(("btn-shield-app", idx))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .bg(rgb(t.bg_raised))
+                                .border_1()
+                                .border_color(rgb(if app.shielded { t.accent_safe } else { t.border_strong }))
+                                .hover(move |s| s.bg(rgb(bg_hover)))
+                                .text_xs()
+                                .text_color(rgb(if app.shielded { t.accent_safe } else { t.text_primary }))
+                                .on_click(cx.listener(move |this, _, _, _| {
+                                    let id_c = app_id.clone();
+                                    let msg = if next_state {
+                                        format!("Enabled Landlock Vault Shield for {app_name}")
+                                    } else {
+                                        format!("Disabled Landlock Vault Shield for {app_name}")
+                                    };
+                                    this.spawn_bg_action(msg, move |c| c.set_app_shield(&id_c, next_state));
+                                }))
+                                .child(if app.shielded { "Shielded ✓" } else { "Enable Shield" }),
+                        ),
+                );
+            }
+        }
+        col = col.child(shield_box);
+
+        // Section 5: Live Process <-> Network Attack Graph & Outbound Guard (eBPF/BTF Telemetry)
+        let ng = &snap.netgraph;
+        let is_enforcing = ng.enforcement_mode == "enforce";
+        let mut net_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(if ng.flagged_connections > 0 { t.border_alert } else { t.border_subtle }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child("Live Process ↔ Network Attack Graph & Outbound Guard"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(format!(
+                                        "{} active outbound sockets ({} flagged)  ·  sensor={}  ·  BTF={}  BPF-LSM={}",
+                                        ng.total_connections,
+                                        ng.flagged_connections,
+                                        if ng.ebpf.active_sensor.is_empty() { "proc_net" } else { &ng.ebpf.active_sensor },
+                                        if ng.ebpf.btf_available { "ready" } else { "off" },
+                                        if ng.ebpf.bpf_lsm_enabled { "on" } else { "off" }
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("btn-net-mode")
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .bg(rgb(if is_enforcing { t.accent_alert_btn } else { t.bg_raised }))
+                            .border_1()
+                            .border_color(rgb(if is_enforcing { t.accent_alert } else { t.border_strong }))
+                            .hover(move |s| s.bg(rgb(bg_hover)))
+                            .text_xs()
+                            .text_color(rgb(if is_enforcing { ink_on_alert } else { t.text_primary }))
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                let next_mode = if is_enforcing { "monitor" } else { "enforce" };
+                                this.spawn_bg_action(
+                                    format!("Switched Outbound Guard to {next_mode} mode"),
+                                    move |c| c.set_netgraph_policy(Some(next_mode), None, None),
+                                );
+                            }))
+                            .child(if is_enforcing { "Mode: Enforce" } else { "Mode: Monitor" }),
+                    ),
+            );
+        for (idx, conn) in ng.connections.iter().take(8).enumerate() {
+            let comm_allow = conn.comm.clone();
+            let comm_block = conn.comm.clone();
+            net_box = net_box.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(7.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(if conn.risk_score >= 50 { t.accent_alert } else { t.text_primary }))
+                            .child(format!(
+                                "{}({}) ← {}({})  {} → {}:{}  [risk {} · {}]",
+                                conn.comm,
+                                conn.pid,
+                                conn.parent_comm,
+                                conn.ppid,
+                                conn.proto,
+                                conn.remote_addr,
+                                conn.remote_port,
+                                conn.risk_score,
+                                conn.policy_action
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id(("btn-net-allow", idx))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .bg(rgb(t.bg_raised))
+                                    .border_1()
+                                    .border_color(rgb(t.border_subtle))
+                                    .hover(move |s| s.bg(rgb(bg_hover)))
+                                    .text_xs()
+                                    .text_color(rgb(t.accent_safe))
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        let app = comm_allow.clone();
+                                        this.spawn_bg_action(format!("Allowed outbound for {app}"), move |c| {
+                                            c.set_netgraph_policy(None, Some(&app), Some("allow"))
+                                        });
+                                    }))
+                                    .child("Allow"),
+                            )
+                            .child(
+                                div()
+                                    .id(("btn-net-block", idx))
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .bg(rgb(t.bg_raised))
+                                    .border_1()
+                                    .border_color(rgb(t.border_subtle))
+                                    .hover(move |s| s.bg(rgb(bg_hover)))
+                                    .text_xs()
+                                    .text_color(rgb(t.accent_alert))
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        let app = comm_block.clone();
+                                        this.spawn_bg_action(format!("Blocked outbound policy for {app}"), move |c| {
+                                            c.set_netgraph_policy(None, Some(&app), Some("block"))
+                                        });
+                                    }))
+                                    .child("Block"),
+                            ),
+                    ),
+            );
+        }
+        col = col.child(net_box);
+
+        // Section 6: Optional Local On-Device AI Threat Analyst Models (LFM2.5 / Qwen2.5-Coder)
+        let mut ai_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(t.bg_surface))
+            .border_1()
+            .border_color(rgb(t.border_subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
+                            .child("Optional On-Device AI Threat Analyst (Opt-In Offline GGUF)"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(t.text_secondary))
+                            .child(format!(
+                                "Explains confirmed detections in English/German (deterministic engines always own verdicts -> 0% FP)  ·  llama-cli={}",
+                                if snap.ai_models.llama_cli_available { "detected" } else { "optional (or use Ollama)" }
+                            )),
+                    ),
+            );
+        for (idx, m) in snap.ai_models.models.iter().enumerate() {
+            let mid = m.id.clone();
+            let mname = m.name.clone();
+            let installed = m.installed;
+            ai_box = ai_box.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(9.))
+                    .border_t_1()
+                    .border_color(rgb(t.border_subtle))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child(format!("{}  ({} MB · {})", m.name, m.size_mb, m.cpu_tok_s)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(t.text_muted))
+                                    .child(format!("{}  ·  {}  ·  {}", m.languages, m.license, m.summary)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("btn-ai-model", idx))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .bg(rgb(t.bg_raised))
+                            .border_1()
+                            .border_color(rgb(if installed { t.accent_safe } else { t.border_strong }))
+                            .hover(move |s| s.bg(rgb(bg_hover)))
+                            .text_xs()
+                            .text_color(rgb(if installed { t.accent_alert } else { t.text_primary }))
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                let id_c = mid.clone();
+                                let action = if installed { "remove" } else { "download" };
+                                let msg = if installed {
+                                    format!("Removed optional AI model {mname}")
+                                } else {
+                                    format!("Started background download of {mname}...")
+                                };
+                                this.spawn_bg_action(msg, move |c| c.manage_ai_model(&id_c, action));
+                            }))
+                            .child(if installed { "Remove" } else { "Download (Optional)" }),
+                    ),
+            );
+        }
+        col = col.child(ai_box);
+
         let _ = bg_raised;
         col
     }
