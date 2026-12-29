@@ -35,7 +35,7 @@ ExecStart=/usr/libexec/scour-desktop/scour agent \
   --watch %h/.config/systemd/user \
   --watch %h/.local/bin \
   --watch /tmp \
-  --feeds clamav,eset,yara-forge
+  --feeds clamav,eset,yara-forge,scour-ml
 Restart=on-failure
 RestartSec=3
 

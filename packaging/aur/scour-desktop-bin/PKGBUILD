@@ -1,0 +1,27 @@
+# Maintainer: digital4you <https://github.com/digital4you/scour-desktop>
+# AUR package template for `scour-desktop-bin`. Update sha256sums from SHA256SUMS.txt on release.
+pkgname=scour-desktop-bin
+pkgver=0.9.0
+pkgrel=1
+pkgdesc="Open-source Linux antivirus and ClamAV/ClamTk alternative (GPU-accelerated GPUI desktop console for scour)"
+arch=('x86_64')
+url="https://github.com/digital4you/scour-desktop"
+license=('Apache-2.0')
+depends=('fontconfig' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader')
+optdepends=('clamav: optional freshclam official signature fetcher')
+provides=('scour-desktop')
+conflicts=('scour-desktop')
+source=("https://github.com/digital4you/scour-desktop/releases/download/v${pkgver}/scour-desktop-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/scour-desktop-${pkgver}-linux-x86_64"
+  install -Dm755 scour-desktop "${pkgdir}/usr/bin/scour-desktop"
+  install -Dm755 scour "${pkgdir}/usr/libexec/scour-desktop/scour"
+  install -Dm644 scour-agent.service "${pkgdir}/usr/lib/systemd/user/scour-agent.service"
+  install -Dm644 scour-desktop.desktop "${pkgdir}/usr/share/applications/scour-desktop.desktop"
+  install -Dm644 scour-desktop.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/scour-desktop.svg"
+  install -Dm644 scour-desktop.png "${pkgdir}/usr/share/pixmaps/scour-desktop.png"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

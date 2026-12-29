@@ -1,14 +1,14 @@
 [package]
 name = "scour-desktop"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "GPU-accelerated desktop security console for scour (built with GPUI)"
+description = "Open-source Linux & macOS antivirus and ClamAV/ClamTk alternative (GPU-accelerated desktop console for scour)"
 repository = "https://github.com/digital4you/scour-desktop"
 readme = "README.md"
 
 [features]
-default = ["wayland", "x11"]
+default = []
 wayland = ["gpui_platform/wayland"]
 x11 = ["gpui_platform/x11"]
 
@@ -19,6 +19,10 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0c
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+# Enable Wayland + X11 automatically on Linux while keeping macOS (Metal) and Windows clean!
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "9fa23a0cf0d173f29afc19998b029855ba298326", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
 [profile.release]
 opt-level = 3
@@ -34,7 +38,8 @@ extended-description = """\
 Complete GPU-accelerated desktop security suite for scour (built with GPUI). \
 Bundles the Landlock-sandboxed scour scanning engine and a background systemd \
 user agent communicating over a private per-user Unix domain socket for \
-real-time threat monitoring, on-demand scanning, quarantine management, and \
+real-time threat monitoring, CDR file sanitization, offline URL phishing defense, \
+AI prompt-injection firewall, behavioral EDR, quarantine management, and \
 multi-feed signature updates."""
 depends = "$auto"
 recommends = "clamav-freshclam"
@@ -46,6 +51,7 @@ assets = [
     ["target/scour/scour", "usr/libexec/scour-desktop/scour", "755"],
     ["assets/scour-agent.service", "usr/lib/systemd/user/scour-agent.service", "644"],
     ["assets/scour-desktop.desktop", "usr/share/applications/scour-desktop.desktop", "644"],
+    ["assets/file-managers/scour-dolphin.desktop", "usr/share/kio/servicemenus/scour-dolphin.desktop", "644"],
     ["assets/scour-desktop.svg", "usr/share/icons/hicolor/scalable/apps/scour-desktop.svg", "644"],
     ["assets/icons/scour-desktop-48.png", "usr/share/icons/hicolor/48x48/apps/scour-desktop.png", "644"],
     ["assets/icons/scour-desktop-64.png", "usr/share/icons/hicolor/64x64/apps/scour-desktop.png", "644"],

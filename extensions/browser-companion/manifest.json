@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Scour Zero-Cloud Security Companion",
+  "version": "0.9.0",
+  "description": "100% offline phishing URL check, AI prompt-injection stego detection, and download inspection via local scour agent (zero telemetry).",
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "downloads",
+    "contextMenus",
+    "notifications",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_title": "Scour Zero-Cloud Security",
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "scour-companion@digital4you.ch",
+      "strict_min_version": "115.0"
+    }
+  }
+}

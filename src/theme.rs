@@ -31,6 +31,14 @@ fn default_true() -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProfile {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopPrefs {
     #[serde(default)]
     pub color_mode: ColorMode,
@@ -38,6 +46,12 @@ pub struct DesktopPrefs {
     pub dark_variant: DarkVariant,
     #[serde(default = "default_true")]
     pub notifications: bool,
+    #[serde(default = "default_true")]
+    pub tray_enabled: bool,
+    #[serde(default)]
+    pub remote_profiles: Vec<AgentProfile>,
+    #[serde(default)]
+    pub active_profile: Option<String>,
 }
 
 impl Default for DesktopPrefs {
@@ -46,6 +60,9 @@ impl Default for DesktopPrefs {
             color_mode: ColorMode::Dark,
             dark_variant: DarkVariant::Slate,
             notifications: true,
+            tray_enabled: true,
+            remote_profiles: Vec::new(),
+            active_profile: None,
         }
     }
 }
@@ -428,6 +445,13 @@ mod tests {
             color_mode: ColorMode::System,
             dark_variant: DarkVariant::Graphite,
             notifications: false,
+            tray_enabled: false,
+            remote_profiles: vec![AgentProfile {
+                name: "Homelab".into(),
+                url: "http://10.0.0.10:8081".into(),
+                api_key: Some("secret".into()),
+            }],
+            active_profile: Some("Homelab".into()),
         };
         saved.save_to(&path).expect("save prefs");
         let loaded = DesktopPrefs::load_from(&path);

@@ -9,14 +9,14 @@ on:
       scour_ref:
         description: "digital4you/scour git ref (branch, tag, or commit) to bundle"
         required: false
-        default: "v0.8.0"
+        default: "v0.9.0"
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.8.0' }}
+  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.9.0' }}
 
 jobs:
   linux:
@@ -179,6 +179,45 @@ jobs:
           name: release-flatpak
           path: dist/*.flatpak
 
+  macos:
+    name: Package macOS (.dmg Apple Silicon arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            VERSION=$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)
+            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run unit tests
+        run: cargo test
+      - name: Checkout scour engine
+        uses: actions/checkout@v4
+        with:
+          repository: digital4you/scour
+          ref: ${{ env.SCOUR_REF }}
+          path: _scour
+      - name: Build bundled scour engine (macOS ARM64 NEON)
+        run: |
+          cargo build --release --manifest-path _scour/Cargo.toml
+          mkdir -p target/scour
+          install -m 755 _scour/target/release/scour target/scour/scour
+      - name: Build release binary (macOS Metal)
+        run: cargo build --release
+      - name: Package Scour.app & DMG
+        run: ./packaging/macos/build-dmg.sh "${{ steps.meta.outputs.version }}" arm64
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*.dmg
+
   windows:
     name: Package Windows (.zip)
     runs-on: windows-latest
@@ -225,7 +264,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [linux, flatpak, windows]
+    needs: [linux, flatpak, macos, windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:

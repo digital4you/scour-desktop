@@ -4,22 +4,23 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
   <name>Scour</name>
-  <summary>Real-time malware protection and quarantine console</summary>
+  <summary>Open-source antivirus &amp; ClamAV/ClamTk alternative with real-time protection</summary>
   <developer id="ch.digital4you">
     <name>digital4you</name>
   </developer>
   <description>
     <p>
-      Scour is a GPU-accelerated Linux desktop security console powered by the Landlock-sandboxed
-      scour scanning engine. Untrusted files are always parsed inside an isolated worker process
-      while the desktop console stays completely unprivileged.
+      Scour is a fast, low-memory open-source Linux antivirus and modern ClamAV / ClamTk alternative
+      powered by the Landlock-sandboxed pure-Rust scour scanning engine (~6 MiB idle RAM vs ~1 GiB
+      clamd, zero cloud telemetry). Untrusted files are always parsed inside an isolated worker
+      process while the GPU-accelerated desktop console stays completely unprivileged.
     </p>
     <ul>
-      <li>Real-time folder monitoring with instant desktop quarantine notifications</li>
-      <li>On-demand file and folder scanning with drag-and-drop support</li>
-      <li>Inert XOR-masked (SCQR) quarantine vault with safe restore and permanent delete</li>
-      <li>Multi-feed threat intelligence (ClamAV via bundled freshclam, ESET malware-ioc, YARA-Forge, Sanesecurity, Amnesty Tech) with SHA-256 and commit verification</li>
-      <li>Three built-in themes: Elevated Slate, Native Graphite, and Daylight Light</li>
+      <li>Real-time folder &amp; USB monitoring with instant desktop quarantine notifications</li>
+      <li>Forensic quarantine vault (SCQR) with CDR Disarm &amp; Restore and BLAKE3 Restore &amp; Trust</li>
+      <li>Offline Security Tools: CDR file sanitizer, URL/SafeLinks &amp; QR quishing check, AI prompt-injection firewall, persistence drift baseline, and lockfile CVE scanner</li>
+      <li>Autonomous Linux Immune System: behavioral EDR, Landlock Vault Shield, Live Process-Network Attack Graph, micro-sandbox detonation, and auto-YARA vaccines</li>
+      <li>Multi-feed threat intelligence (ClamAV via bundled freshclam, ESET malware-ioc, YARA-Forge, Scour-ML v3, Sanesecurity, Amnesty Tech) with cryptographic integrity verification</li>
     </ul>
   </description>
   <launchable type="desktop-id">ch.digital4you.Scour.desktop</launchable>
@@ -39,6 +40,9 @@
     <keyword>quarantine</keyword>
     <keyword>yara</keyword>
     <keyword>clamav</keyword>
+    <keyword>clamtk</keyword>
+    <keyword>ransomware</keyword>
+    <keyword>edr</keyword>
   </keywords>
   <screenshots>
     <screenshot type="default">
@@ -56,6 +60,21 @@
   </screenshots>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.9.0" date="2026-12-29">
+      <description>
+        <p>
+          Major endpoint &amp; cross-platform upgrade: new Security Tools tab (CDR file sanitizer
+          including ODF and recursive ZIP, offline URL/SafeLinks checker, AI prompt-injection &amp;
+          stego inspector, persistence inventory &amp; baseline diff, developer lockfile OSV CVE
+          scanner, and Markdown/JSON report export), Forensic Quarantine Inspector with Disarm
+          &amp; Restore and Restore &amp; Trust, persistent agent settings/exclusions/audit sinks,
+          active Outbound Guard enforcement with C2 IP correlation, QR-code quishing decoding,
+          system tray helper, KDE Dolphin &amp; GNOME Nautilus actions, Zero-Cloud browser
+          companion extension, multi-host switcher, warm local llama-server toggle, and native
+          macOS Apple Silicon (Metal + ARM64 NEON + Seatbelt) support.
+        </p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-12">
       <description>
         <p>

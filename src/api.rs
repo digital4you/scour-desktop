@@ -69,6 +69,45 @@ pub const FEED_CATALOG: &[FeedCatalogItem] = &[
     },
 ];
 
+pub const URL_FEED_CATALOG: &[FeedCatalogItem] = &[
+    FeedCatalogItem {
+        id: "cert-pl",
+        name: "CERT Polska Warning List",
+        license: "Commercial OK",
+        summary: "Active phishing & scam domains (updated every 5m, 0 popular-domain FPs)",
+    },
+    FeedCatalogItem {
+        id: "feodo",
+        name: "abuse.ch Feodo Tracker",
+        license: "CC0-1.0",
+        summary: "Live botnet C2 server IPs (also correlated against live Outbound Attack Graph)",
+    },
+    FeedCatalogItem {
+        id: "urlhaus",
+        name: "abuse.ch URLhaus",
+        license: "Fair Use",
+        summary: "Online malware distribution URLs (requires ABUSECH_AUTH_KEY)",
+    },
+    FeedCatalogItem {
+        id: "threatfox",
+        name: "abuse.ch ThreatFox IOCs",
+        license: "Fair Use",
+        summary: "URL, domain & IP:port C2 indicators (requires ABUSECH_AUTH_KEY)",
+    },
+    FeedCatalogItem {
+        id: "openphish",
+        name: "OpenPhish Community",
+        license: "Non-Commercial",
+        summary: "Community-verified live phishing URLs",
+    },
+    FeedCatalogItem {
+        id: "hagezi-tif-mini",
+        name: "HaGeZi Threat Intel (Mini)",
+        license: "GPL-3.0",
+        summary: "Curated malware, phishing & C2 DNS blocklist",
+    },
+];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct FeedStatus {
     pub id: String,
@@ -114,6 +153,30 @@ pub struct AgentStatus {
     pub ml_loaded: bool,
     #[serde(default)]
     pub ml_models: Vec<String>,
+    #[serde(default)]
+    pub prompt_shield_enabled: bool,
+    #[serde(default)]
+    pub url_check_enabled: bool,
+    #[serde(default)]
+    pub url_db_loaded: bool,
+    #[serde(default)]
+    pub usb_autoscan_enabled: bool,
+    #[serde(default)]
+    pub auto_update_enabled: bool,
+    #[serde(default)]
+    pub update_interval_mins: u64,
+    #[serde(default)]
+    pub scheduled_scan_hours: u64,
+    #[serde(default)]
+    pub watch_paused: bool,
+    #[serde(default)]
+    pub trusted_hashes_count: usize,
+    #[serde(default)]
+    pub netgraph_mode: String,
+    #[serde(default)]
+    pub persistence_added_count: usize,
+    #[serde(default)]
+    pub sensor_connected: bool,
     #[serde(default)]
     pub immune_traps_enabled: bool,
     #[serde(default)]
@@ -363,6 +426,8 @@ pub struct ShieldAppStatus {
     #[serde(default)]
     pub exec: String,
     pub shielded: bool,
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -370,9 +435,13 @@ pub struct ShieldInventory {
     #[serde(default)]
     pub landlock_abi: i32,
     #[serde(default)]
+    pub backend: String,
+    #[serde(default)]
     pub supported: bool,
     #[serde(default)]
     pub vault_rules: usize,
+    #[serde(default)]
+    pub custom_deny: Vec<String>,
     #[serde(default)]
     pub apps: Vec<ShieldAppStatus>,
 }
@@ -413,6 +482,8 @@ pub struct NetConnection {
     #[serde(default)]
     pub policy_action: String,
     #[serde(default)]
+    pub threat_feed: Option<String>,
+    #[serde(default)]
     pub risk_signals: Vec<String>,
 }
 
@@ -424,6 +495,8 @@ pub struct AttackGraphSnapshot {
     pub enforcement_mode: String,
     #[serde(default)]
     pub ebpf: EbpfCapability,
+    #[serde(default)]
+    pub url_db_correlated: bool,
     #[serde(default)]
     pub total_connections: usize,
     #[serde(default)]
@@ -453,7 +526,205 @@ pub struct AiModelsInventory {
     #[serde(default)]
     pub llama_cli_available: bool,
     #[serde(default)]
+    pub llama_server_available: bool,
+    #[serde(default)]
+    pub llama_server_running: bool,
+    #[serde(default)]
+    pub llama_server_model: Option<String>,
+    #[serde(default)]
+    pub ollama_available: bool,
+    #[serde(default)]
     pub models: Vec<AiModelInfo>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct PromptFinding {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub weight: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct PromptShieldReport {
+    #[serde(default)]
+    pub score: f32,
+    #[serde(default)]
+    pub suspicious: bool,
+    #[serde(default)]
+    pub alert: bool,
+    #[serde(default)]
+    pub invisible_chars: usize,
+    #[serde(default)]
+    pub bidi_controls: usize,
+    #[serde(default)]
+    pub hidden_channel_hits: usize,
+    #[serde(default)]
+    pub decoded_tag_payload: Option<String>,
+    #[serde(default)]
+    pub findings: Vec<PromptFinding>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct CdrSummary {
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default)]
+    pub modified: bool,
+    #[serde(default)]
+    pub original_size: usize,
+    #[serde(default)]
+    pub sanitized_size: usize,
+    #[serde(default)]
+    pub original_blake3: String,
+    #[serde(default)]
+    pub sanitized_blake3: String,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub prompt_shield: PromptShieldReport,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SanitizeResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub input_path: String,
+    #[serde(default)]
+    pub output_path: String,
+    #[serde(default)]
+    pub restored_clean_path: String,
+    #[serde(default)]
+    pub cdr: CdrSummary,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct UrlSignal {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub weight: u32,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct UrlHit {
+    #[serde(default)]
+    pub feed: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub expression: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct UrlLevel {
+    #[serde(default)]
+    pub depth: usize,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub canonical: Option<String>,
+    #[serde(default)]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub score: u32,
+    #[serde(default)]
+    pub signals: Vec<UrlSignal>,
+    #[serde(default)]
+    pub hits: Vec<UrlHit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct UrlCheckResult {
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub suspicious: bool,
+    #[serde(default)]
+    pub score: u32,
+    #[serde(default)]
+    pub levels: Vec<UrlLevel>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct UrlCheckResponse {
+    #[serde(default)]
+    pub url_db_loaded: bool,
+    #[serde(default)]
+    pub result: UrlCheckResult,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PersistenceEntry {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub suspicious: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PersistenceReport {
+    #[serde(default)]
+    pub timestamp: u64,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub baseline_exists: bool,
+    #[serde(default)]
+    pub added_count: usize,
+    #[serde(default)]
+    pub removed_count: usize,
+    #[serde(default)]
+    pub entries: Vec<PersistenceEntry>,
+    #[serde(default)]
+    pub added_since_baseline: Vec<PersistenceEntry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct LockfileScanReport {
+    #[serde(default)]
+    pub lockfiles_found: Vec<String>,
+    #[serde(default)]
+    pub packages_checked: usize,
+    #[serde(default)]
+    pub vulnerable_count: usize,
+    #[serde(default)]
+    pub vulnerable: Vec<CveFinding>,
+    #[serde(default)]
+    pub osv_checked: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct QuarantineInspection {
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub hashes: serde_json::Value,
+    #[serde(default)]
+    pub byte_cnn: Option<serde_json::Value>,
+    #[serde(default)]
+    pub ml: Option<serde_json::Value>,
+    #[serde(default)]
+    pub prompt_shield: PromptShieldReport,
+    #[serde(default)]
+    pub cdr_supported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -512,11 +783,25 @@ pub struct AgentEvent {
     #[serde(default)]
     pub signals: Vec<String>,
     #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+    #[serde(default)]
+    pub trusted: Option<bool>,
+    #[serde(default)]
+    pub cancelled: Option<bool>,
+    #[serde(default)]
     pub timestamp: u64,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_update_interval() -> u64 {
+    360
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -528,18 +813,46 @@ pub struct AgentConfigView {
     #[serde(default = "default_true")]
     pub ml_enabled: bool,
     #[serde(default = "default_true")]
+    pub prompt_shield_enabled: bool,
+    #[serde(default = "default_true")]
+    pub url_check_enabled: bool,
+    #[serde(default = "default_true")]
     pub immune_traps_enabled: bool,
     #[serde(default = "default_true")]
     pub timemachine_enabled: bool,
     #[serde(default = "default_true")]
     pub edr_enabled: bool,
+    #[serde(default = "default_true")]
+    pub usb_autoscan_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_enabled: bool,
+    #[serde(default = "default_update_interval")]
+    pub update_interval_mins: u64,
+    #[serde(default)]
+    pub scheduled_scan_hours: u64,
+    #[serde(default)]
+    pub delta_cache_enabled: bool,
+    #[serde(default)]
+    pub watch_paused: bool,
     #[serde(default)]
     pub llm_url: Option<String>,
     #[serde(default)]
     pub llm_model: Option<String>,
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub audit_log_path: Option<String>,
+    #[serde(default)]
+    pub syslog_addr: Option<String>,
     pub watch_paths: Vec<String>,
     pub excludes: Vec<String>,
+    #[serde(default)]
+    pub trusted_hashes: Vec<String>,
     pub feeds: Vec<String>,
+    #[serde(default)]
+    pub url_feeds: Vec<String>,
+    #[serde(default)]
+    pub custom_vault_deny: Vec<String>,
 }
 
 impl Default for AgentConfigView {
@@ -549,14 +862,28 @@ impl Default for AgentConfigView {
             policy_strict: false,
             desktop_notifications: true,
             ml_enabled: true,
+            prompt_shield_enabled: true,
+            url_check_enabled: true,
             immune_traps_enabled: true,
             timemachine_enabled: true,
             edr_enabled: true,
+            usb_autoscan_enabled: true,
+            auto_update_enabled: true,
+            update_interval_mins: 360,
+            scheduled_scan_hours: 0,
+            delta_cache_enabled: false,
+            watch_paused: false,
             llm_url: None,
             llm_model: None,
+            webhook_url: None,
+            audit_log_path: None,
+            syslog_addr: None,
             watch_paths: Vec::new(),
             excludes: Vec::new(),
+            trusted_hashes: Vec::new(),
             feeds: Vec::new(),
+            url_feeds: vec!["cert-pl".into(), "feodo".into()],
+            custom_vault_deny: Vec::new(),
         }
     }
 }
@@ -581,6 +908,7 @@ pub struct AgentSnapshot {
     pub shield: ShieldInventory,
     pub netgraph: AttackGraphSnapshot,
     pub ai_models: AiModelsInventory,
+    pub persistence: PersistenceReport,
     pub active_scan: Option<ActiveScanProgress>,
 }
 
@@ -598,6 +926,8 @@ impl AgentSnapshot {
             && self.netgraph.connections == other.netgraph.connections
             && self.netgraph.enforcement_mode == other.netgraph.enforcement_mode
             && self.ai_models == other.ai_models
+            && self.persistence.total == other.persistence.total
+            && self.persistence.added_count == other.persistence.added_count
             && self.active_scan == other.active_scan
             && self.status.status == other.status.status
             && self.status.version == other.status.version
@@ -621,6 +951,13 @@ impl AgentSnapshot {
             && self.status.ml_enabled == other.status.ml_enabled
             && self.status.ml_loaded == other.status.ml_loaded
             && self.status.ml_models == other.status.ml_models
+            && self.status.watch_paused == other.status.watch_paused
+            && self.status.prompt_shield_enabled == other.status.prompt_shield_enabled
+            && self.status.url_check_enabled == other.status.url_check_enabled
+            && self.status.url_db_loaded == other.status.url_db_loaded
+            && self.status.netgraph_mode == other.status.netgraph_mode
+            && self.status.persistence_added_count == other.status.persistence_added_count
+            && self.status.sensor_connected == other.status.sensor_connected
             && self.status.immune_traps_enabled == other.status.immune_traps_enabled
             && self.status.traps_armed == other.status.traps_armed
             && self.status.timemachine_enabled == other.status.timemachine_enabled
@@ -647,6 +984,7 @@ impl Default for AgentSnapshot {
             shield: ShieldInventory::default(),
             netgraph: AttackGraphSnapshot::default(),
             ai_models: AiModelsInventory::default(),
+            persistence: PersistenceReport::default(),
             active_scan: None,
         }
     }
@@ -809,7 +1147,16 @@ pub fn default_unix_socket_path() -> PathBuf {
 }
 
 pub fn default_data_dir() -> PathBuf {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join("Library/Application Support/scour");
+        }
+        PathBuf::from("./scour-data")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
             && !xdg.trim().is_empty()
@@ -852,7 +1199,12 @@ fn default_watch_dirs() -> Vec<PathBuf> {
         let h = PathBuf::from(home);
         push_if_dir(h.join("Downloads"));
         push_if_dir(h.join("Desktop"));
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        {
+            push_if_dir(h.join("Library/LaunchAgents"));
+            push_if_dir(h.join(".local/bin"));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             push_if_dir(h.join(".config/autostart"));
             push_if_dir(h.join(".config/systemd/user"));
@@ -894,6 +1246,15 @@ pub fn find_local_scour_binary() -> Option<PathBuf> {
             return Some(libexec);
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        for p in ["/opt/homebrew/bin/scour", "/usr/local/bin/scour"] {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(bin_name);
@@ -925,8 +1286,27 @@ fn try_start_systemd_user_service() -> bool {
         .unwrap_or(false)
 }
 
-/// Start a local `scour agent` in the background (via `systemd --user` when installed on Linux,
-/// otherwise by spawning the bundled `scour` binary detached).
+#[cfg(target_os = "macos")]
+fn try_start_macos_launch_agent() -> bool {
+    let plist = std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join("Library/LaunchAgents/ch.digital4you.scour-agent.plist"));
+    let Some(p) = plist.filter(|p| p.is_file()) else {
+        return false;
+    };
+    Command::new("launchctl")
+        .args(["load", "-w"])
+        .arg(&p)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Start a local `scour agent` in the background (via `systemd --user` on Linux,
+/// `launchctl` LaunchAgent on macOS, otherwise spawning the bundled `scour` binary detached).
 pub fn start_local_agent(endpoint: &AgentEndpoint) -> Result<String> {
     if !endpoint.is_local() {
         bail!("refusing to auto-start a remote agent endpoint");
@@ -938,6 +1318,14 @@ pub fn start_local_agent(endpoint: &AgentEndpoint) -> Result<String> {
         && try_start_systemd_user_service()
     {
         return Ok("Started scour-agent user service".into());
+    }
+
+    #[cfg(target_os = "macos")]
+    if let AgentEndpoint::Unix(p) = endpoint
+        && *p == default_unix_socket_path()
+        && try_start_macos_launch_agent()
+    {
+        return Ok("Started scour-agent LaunchAgent".into());
     }
 
     let bin = find_local_scour_binary()
@@ -1297,7 +1685,10 @@ impl AgentClient {
                     && prev.status.timemachine_snapshots == status.timemachine_snapshots
                     && prev.status.timemachine_endangered == status.timemachine_endangered
                     && prev.status.edr_alerts == status.edr_alerts
-                    && prev.status.vaccines_count == status.vaccines_count;
+                    && prev.status.vaccines_count == status.vaccines_count
+                    && prev.status.watch_paused == status.watch_paused
+                    && prev.status.netgraph_mode == status.netgraph_mode
+                    && prev.status.persistence_added_count == status.persistence_added_count;
                 if summary_unchanged {
                     AgentSnapshot {
                         connected: true,
@@ -1310,6 +1701,7 @@ impl AgentClient {
                         shield: prev.shield.clone(),
                         netgraph: prev.netgraph.clone(),
                         ai_models: prev.ai_models.clone(),
+                        persistence: prev.persistence.clone(),
                         active_scan: prev.active_scan.clone(),
                     }
                 } else {
@@ -1338,6 +1730,7 @@ impl AgentClient {
         let shield = self.get_json("/agent/shield").unwrap_or_default();
         let netgraph = self.get_json("/agent/netgraph").unwrap_or_default();
         let ai_models = self.get_json("/agent/ai-models").unwrap_or_default();
+        let persistence = self.get_json("/agent/persistence").unwrap_or_default();
         AgentSnapshot {
             connected: true,
             error: None,
@@ -1349,6 +1742,7 @@ impl AgentClient {
             shield,
             netgraph,
             ai_models,
+            persistence,
             active_scan: prev_scan,
         }
     }
@@ -1562,6 +1956,102 @@ impl AgentClient {
         let _ = self.post_json("/agent/ai-models", &body)?;
         Ok(())
     }
+
+    pub fn trigger_preset_scan(&self, preset: &str, quarantine: bool) -> Result<String> {
+        let body = serde_json::json!({ "preset": preset, "quarantine": quarantine }).to_string();
+        let txt = self.post_json("/agent/scan-path", &body)?;
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        Ok(v.get("job_id").and_then(|s| s.as_str()).unwrap_or("").to_string())
+    }
+
+    pub fn cancel_scan(&self, job_id: &str) -> Result<bool> {
+        let txt = self.post_json(&format!("/agent/scan/{job_id}/cancel"), "{}")?;
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        Ok(v.get("cancelled").and_then(|b| b.as_bool()).unwrap_or(false))
+    }
+
+    pub fn set_watch_paused(&self, paused: bool) -> Result<()> {
+        let body = serde_json::json!({ "paused": paused }).to_string();
+        let _ = self.post_json("/agent/pause", &body)?;
+        Ok(())
+    }
+
+    pub fn restore_and_trust_quarantine(&self, id: &str) -> Result<()> {
+        let _ = self.post_json(&format!("/agent/quarantine/{id}/restore-trust"), "{}")?;
+        Ok(())
+    }
+
+    pub fn disarm_and_restore_quarantine(&self, id: &str, strict: bool) -> Result<SanitizeResponse> {
+        let body = serde_json::json!({ "strict": strict }).to_string();
+        let txt = self.post_json(&format!("/agent/quarantine/{id}/disarm-restore"), &body)?;
+        serde_json::from_str(&txt).context("decoding disarm-restore response")
+    }
+
+    pub fn inspect_quarantine(&self, id: &str) -> Result<QuarantineInspection> {
+        self.get_json(&format!("/agent/quarantine/{id}/inspect"))
+    }
+
+    pub fn sanitize_file(&self, path: &str, strict: bool) -> Result<SanitizeResponse> {
+        let body = serde_json::json!({ "path": path, "strict": strict, "strip_prompts": true }).to_string();
+        let txt = self.post_json("/agent/sanitize", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/sanitize response")
+    }
+
+    pub fn check_url(&self, url: &str) -> Result<UrlCheckResponse> {
+        let body = serde_json::json!({ "url": url }).to_string();
+        let txt = self.post_json("/agent/url-check", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/url-check response")
+    }
+
+    pub fn check_prompt_file(&self, path: &str) -> Result<PromptShieldReport> {
+        let body = serde_json::json!({ "path": path }).to_string();
+        let txt = self.post_json("/agent/prompt-check", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/prompt-check response")
+    }
+
+    pub fn check_prompt_text(&self, text: &str) -> Result<PromptShieldReport> {
+        let body = serde_json::json!({ "text": text }).to_string();
+        let txt = self.post_json("/agent/prompt-check", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/prompt-check response")
+    }
+
+    pub fn fetch_persistence(&self) -> Result<PersistenceReport> {
+        self.get_json("/agent/persistence")
+    }
+
+    pub fn save_persistence_baseline(&self) -> Result<PersistenceReport> {
+        let txt = self.post_json("/agent/persistence/baseline", "{}")?;
+        serde_json::from_str(&txt).context("decoding /agent/persistence/baseline response")
+    }
+
+    pub fn apply_systemd_dropin(&self, service: &str, allow_network: bool) -> Result<String> {
+        let body = serde_json::json!({ "service": service, "allow_network": allow_network }).to_string();
+        let txt = self.post_json("/agent/posture/apply-dropin", &body)?;
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        Ok(v.get("path").and_then(|s| s.as_str()).unwrap_or("applied").to_string())
+    }
+
+    pub fn scan_lockfiles(&self, path: &str, offline: bool) -> Result<LockfileScanReport> {
+        let body = serde_json::json!({ "path": path, "offline": offline }).to_string();
+        let txt = self.post_json("/agent/posture/lockfiles", &body)?;
+        serde_json::from_str(&txt).context("decoding /agent/posture/lockfiles response")
+    }
+
+    pub fn export_report(&self, format: &str, quarantine_id: Option<&str>) -> Result<String> {
+        let mut map = serde_json::Map::new();
+        map.insert("format".into(), serde_json::json!(format));
+        if let Some(q) = quarantine_id {
+            map.insert("quarantine_id".into(), serde_json::json!(q));
+        }
+        let body = serde_json::Value::Object(map).to_string();
+        let txt = self.post_json("/agent/report", &body)?;
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        Ok(v.get("content").and_then(|s| s.as_str()).unwrap_or(&txt).to_string())
+    }
+
+    pub fn patch_config_json(&self, val: serde_json::Value) -> Result<()> {
+        self.patch_json("/agent/config", &val.to_string())
+    }
 }
 
 /// Escape Pango/XML metacharacters and strip control characters from untrusted file paths
@@ -1700,7 +2190,23 @@ pub fn send_desktop_notification(title: &str, body: &str, critical: bool) {
                 .spawn();
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "display notification \"{}\" with title \"{}\"",
+            esc(&safe_body),
+            esc(&safe_title)
+        );
+        let _ = Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let _ = critical;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (safe_title, safe_body, critical);
     }

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>ch.digital4you.scour-agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/Scour.app/Contents/MacOS/scour</string>
+        <string>agent</string>
+        <string>--feeds</string>
+        <string>clamav,eset,yara-forge,scour-ml</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>/tmp/scour-agent.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/scour-agent.err.log</string>
+</dict>
+</plist>

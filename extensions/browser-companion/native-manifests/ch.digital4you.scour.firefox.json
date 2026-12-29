@@ -1,0 +1,9 @@
+{
+  "name": "ch.digital4you.scour",
+  "description": "Scour local zero-cloud security engine Native Messaging bridge",
+  "path": "/usr/local/bin/scour-native-host",
+  "type": "stdio",
+  "allowed_extensions": [
+    "scour-companion@digital4you.ch"
+  ]
+}

@@ -38,6 +38,24 @@ jobs:
           path: target/release/scour-desktop
           retention-days: 14
 
+  macos:
+    name: macOS (Apple Silicon arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests (macOS Metal)
+        run: cargo test
+      - name: Build release binary (macOS Metal)
+        run: cargo build --release
+      - name: Upload macOS binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scour-desktop-macos-arm64
+          path: target/release/scour-desktop
+          retention-days: 14
+
   windows:
     name: Windows (x86_64)
     runs-on: windows-latest
