@@ -1,24 +1,24 @@
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Sat, 12 Dec 2026 22:07:12 +0000
+Date: Thu, 31 Dec 2026 11:23:45 +0000
 Description: Official signed APT repository for scour-desktop
 Label: scour
 Origin: digital4you
 Suite: stable
 MD5Sum:
- 1ed81b05ddc5aa02e8fd93f547f127cf              202 Release
- 2094585023da4544acae06865565e808             4132 main/binary-amd64/Packages
- ae13fdd5fb89101f45d342ac4883498b             1000 main/binary-amd64/Packages.gz
+ 92cc17382a2e3f1f1c5e6679cc893aad              202 Release
+ fb804e7ef3745407abe26eb62d294fbe             5287 main/binary-amd64/Packages
+ 8d12c4d40190077c47c860e67b5bb0db             1260 main/binary-amd64/Packages.gz
 SHA1:
- 654b8a222eda59d33de6d67eda7139628f5f12ef              202 Release
- 8f8d0d25d8be997871033d4a43a0fec396a2ee70             4132 main/binary-amd64/Packages
- e99fbf134c62b264118fa6ad7bfeb2306250ca68             1000 main/binary-amd64/Packages.gz
+ 864deb75a3845ba5b517953379353cb368d818f7              202 Release
+ 0b24c6759464688b169a1167e6307a959ac2a734             5287 main/binary-amd64/Packages
+ e386094e38a0964713ac1b6af96318d33a6e971d             1260 main/binary-amd64/Packages.gz
 SHA256:
- 7d84b77cce069a7e441190e4f666afe904a466ade9e15d91c1129b996bcfe4c4              202 Release
- ad87e2f3df7668055b3056992692983ab6ce168bfe31611b374ef95168816b9d             4132 main/binary-amd64/Packages
- a785b57952bd00e61e14a4a0d786d7cddc9bcc3e9f0b156232d1ba2d7bc99513             1000 main/binary-amd64/Packages.gz
+ 9a89e59842e0fb64956ed3c49cdd6251532a2575b0ab8b63d22b79f76be1ce0c              202 Release
+ f88d29545d8d8fa39478dc2687513fd30f0e24df60a952aa7fd83ada780b8cf1             5287 main/binary-amd64/Packages
+ 80a34619d1477433693b7463242dcb13d0a968941a44b61fc53102611e27869a             1260 main/binary-amd64/Packages.gz
 SHA512:
- d27d49f11ed153fc49145dc3e4388b47a8fee984adcdcec704aaf9fee2520bc324a77205fa0af6e1bbc5dfb5cbf8f0669f87c5ddacd609e292991137ce771bda              202 Release
- c10e0e3ba157bbc8f23402dd2db5d885ebb67b7573b99edf0394f3b1731fe82da9820011a957ca35e18d9afbde3e59bda1258649bb4d17ed33b1f1e46a9fdea4             4132 main/binary-amd64/Packages
- 326f40e0c9a8c4979b9f8a38ace94d535bb96adde1f08bcee7971897de8263c12cdc29a877f69513d23600396812e0b9714e1041306f2b923ff40eca1dadbbcd             1000 main/binary-amd64/Packages.gz
+ a888a6797a57a1955fb21e6b5a685357b7d2fcf7b185275a3602a1c4f4e85fe19e204d85b000a4bd83dd7d15bf729b8ef620c86d88d617aae7065d3d5d87bb4d              202 Release
+ 99dd10d7141a715fa4e8bbbb8a932d2564742ae385f1e80fa50da160e65d1eab06e4e4b2fc0d6f30c0dedda6e3497d91965d2150174caa3d77ff40ccbbde7798             5287 main/binary-amd64/Packages
+ 52c2a906fb47b3c0112c72f552e74b1d7d2352f16b9a8c0d55134fb7c35dc897de9061faff8dd455f33eed791ee3d2bfa645c07bc3dbf90b41f49f7ef50e0a8e             1260 main/binary-amd64/Packages.gz
