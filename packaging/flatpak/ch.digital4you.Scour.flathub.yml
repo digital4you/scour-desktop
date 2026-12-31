@@ -5,7 +5,7 @@
 #      (see packaging/flatpak/README.md).
 app-id: ch.digital4you.Scour
 runtime: org.freedesktop.Platform
-runtime-version: "24.08"
+runtime-version: "25.08"
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -97,7 +97,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/digital4you/scour.git
-        tag: v0.8.0
+        tag: v0.9.1
       - cargo-sources-scour.json
 
   - name: scour-desktop
@@ -122,5 +122,5 @@ modules:
     sources:
       - type: git
         url: https://github.com/digital4you/scour-desktop.git
-        tag: v0.8.0
+        tag: v0.9.1
       - cargo-sources-desktop.json

@@ -1,7 +1,7 @@
 # Homebrew Cask template for `digital4you/homebrew-tap` (Casks/scour-desktop.rb)
 # Update version & sha256 from SHA256SUMS.txt after publishing a GitHub Release.
 cask "scour-desktop" do
-  version "0.9.0"
+  version "0.9.1"
   sha256 "REPLACE_WITH_MACOS_DMG_SHA256"
 
   url "https://github.com/digital4you/scour-desktop/releases/download/v#{version}/scour-desktop-#{version}-macos-arm64.dmg"

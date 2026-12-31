@@ -18,7 +18,7 @@ jobs:
     name: Linux (x86_64)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux GUI build dependencies
         run: |
@@ -32,7 +32,7 @@ jobs:
       - name: Build release binary (Wayland + X11)
         run: cargo build --release
       - name: Upload Linux binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scour-desktop-linux-x86_64
           path: target/release/scour-desktop
@@ -42,7 +42,7 @@ jobs:
     name: macOS (Apple Silicon arm64)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests (macOS Metal)
@@ -50,7 +50,7 @@ jobs:
       - name: Build release binary (macOS Metal)
         run: cargo build --release
       - name: Upload macOS binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scour-desktop-macos-arm64
           path: target/release/scour-desktop
@@ -60,7 +60,7 @@ jobs:
     name: Windows (x86_64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
@@ -68,7 +68,7 @@ jobs:
       - name: Build release binary (Windows)
         run: cargo build --release --no-default-features
       - name: Upload Windows binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scour-desktop-windows-x86_64
           path: target/release/scour-desktop.exe

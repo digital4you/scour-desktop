@@ -7,23 +7,23 @@ on:
   workflow_dispatch:
     inputs:
       scour_ref:
-        description: "digital4you/scour git ref (branch, tag, or commit) to bundle"
+        description: "digital4you/scour git ref (defaults to matching tag on tag push, or master)"
         required: false
-        default: "v0.9.0"
+        default: ""
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  SCOUR_REF: ${{ github.event.inputs.scour_ref || 'v0.9.0' }}
+  SCOUR_REF: ${{ github.event.inputs.scour_ref || (github.ref_type == 'tag' && github.ref_name) || 'master' }}
 
 jobs:
   linux:
     name: Package Linux (.deb, .AppImage, .tar.gz)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux GUI build dependencies
         run: |
@@ -46,7 +46,7 @@ jobs:
       - name: Run unit tests
         run: cargo test
       - name: Checkout scour engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: digital4you/scour
           ref: ${{ env.SCOUR_REF }}
@@ -113,12 +113,12 @@ jobs:
           install -m 644 LICENSE README.md "$STAGE/"
           tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: dist/*
       - name: Upload Linux binaries for Flatpak job
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-bins
           path: |
@@ -130,7 +130,7 @@ jobs:
     needs: [linux]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Determine release version
         id: meta
         run: |
@@ -141,7 +141,7 @@ jobs:
             echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           fi
       - name: Download built Linux binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: linux-bins
           path: target
@@ -155,16 +155,16 @@ jobs:
           appstreamcli validate --no-net packaging/flatpak/ch.digital4you.Scour.metainfo.xml
           flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//24.08 \
-            org.freedesktop.Sdk//24.08 \
-            org.freedesktop.Sdk.Extension.rust-stable//24.08
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08
       - name: Cache flatpak-builder modules (json-c + freshclam)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .flatpak-builder/cache
-          key: flatpak-24.08-clamav-1.5.5-${{ hashFiles('packaging/flatpak/ch.digital4you.Scour.yml') }}
+          key: flatpak-25.08-clamav-1.5.5-${{ hashFiles('packaging/flatpak/ch.digital4you.Scour.yml') }}
           restore-keys: |
-            flatpak-24.08-clamav-1.5.5-
+            flatpak-25.08-clamav-1.5.5-
       - name: Build .flatpak bundle
         run: |
           mkdir -p dist
@@ -174,7 +174,7 @@ jobs:
             "dist/scour-desktop-${{ steps.meta.outputs.version }}-x86_64.flatpak" \
             ch.digital4you.Scour
       - name: Upload Flatpak artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-flatpak
           path: dist/*.flatpak
@@ -183,7 +183,7 @@ jobs:
     name: Package macOS (.dmg Apple Silicon arm64)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Determine release version
@@ -198,7 +198,7 @@ jobs:
       - name: Run unit tests
         run: cargo test
       - name: Checkout scour engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: digital4you/scour
           ref: ${{ env.SCOUR_REF }}
@@ -213,7 +213,7 @@ jobs:
       - name: Package Scour.app & DMG
         run: ./packaging/macos/build-dmg.sh "${{ steps.meta.outputs.version }}" arm64
       - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: dist/*.dmg
@@ -222,7 +222,7 @@ jobs:
     name: Package Windows (.zip)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Determine release version
@@ -239,7 +239,7 @@ jobs:
       - name: Run unit tests
         run: cargo test --no-default-features
       - name: Checkout scour engine
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: digital4you/scour
           ref: ${{ env.SCOUR_REF }}
@@ -257,7 +257,7 @@ jobs:
           Copy-Item LICENSE, README.md stage/
           Compress-Archive -Path stage/* -DestinationPath "dist/scour-desktop-${{ steps.meta.outputs.version }}-windows-x86_64.zip" -Force
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist/*
@@ -268,7 +268,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: release-*
@@ -277,7 +277,7 @@ jobs:
         working-directory: artifacts
         run: sha256sum * > SHA256SUMS.txt
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: artifacts/*

@@ -1,7 +1,7 @@
 # Maintainer: digital4you <https://github.com/digital4you/scour-desktop>
 # AUR package template for `scour-desktop-bin`. Update sha256sums from SHA256SUMS.txt on release.
 pkgname=scour-desktop-bin
-pkgver=0.9.0
+pkgver=0.9.1
 pkgrel=1
 pkgdesc="Open-source Linux antivirus and ClamAV/ClamTk alternative (GPU-accelerated GPUI desktop console for scour)"
 arch=('x86_64')

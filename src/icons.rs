@@ -161,7 +161,8 @@ impl AssetSource for EmbeddedAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(ASSETS
             .iter()
-            .filter_map(|(k, _)| k.starts_with(path).then(|| SharedString::from(*k)))
+            .filter(|&(k, _)| k.starts_with(path))
+            .map(|(k, _)| SharedString::from(*k))
             .collect())
     }
 }

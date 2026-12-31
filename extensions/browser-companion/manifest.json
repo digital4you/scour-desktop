@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Scour Zero-Cloud Security Companion",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "100% offline phishing URL check, AI prompt-injection stego detection, and download inspection via local scour agent (zero telemetry).",
   "permissions": [
     "nativeMessaging",

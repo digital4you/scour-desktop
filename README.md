@@ -150,7 +150,7 @@ cargo build --release --no-default-features
 
 ## Releases
 
-Pushing a version tag (e.g. `git tag v0.9.0 && git push origin v0.9.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes Linux `.deb`, `.AppImage`, `.flatpak` (with built-in `freshclam`), `.tar.gz`, macOS Apple Silicon `.dmg`, Windows `.zip`, `SHA256SUMS.txt` to GitHub Releases, and updates the signed GitHub Pages APT repository.
+Pushing a version tag (e.g. `git tag v0.9.1 && git push origin v0.9.1`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and publishes Linux `.deb`, `.AppImage`, `.flatpak` (with built-in `freshclam`), `.tar.gz`, macOS Apple Silicon `.dmg`, Windows `.zip`, `SHA256SUMS.txt` to GitHub Releases, and updates the signed GitHub Pages APT repository.
 
 ## License
 

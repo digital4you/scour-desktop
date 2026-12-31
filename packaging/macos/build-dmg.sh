@@ -5,7 +5,7 @@
 #   target/scour/scour
 set -euo pipefail
 
-VERSION="${1:-0.9.0}"
+VERSION="${1:-0.9.1}"
 ARCH="${2:-$(uname -m)}"
 APP_DIR="dist/Scour.app"
 DMG_PATH="dist/scour-desktop-${VERSION}-macos-${ARCH}.dmg"

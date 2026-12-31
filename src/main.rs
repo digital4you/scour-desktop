@@ -385,17 +385,16 @@ impl ScourApp {
                 if !init_shared.snapshot().connected
                     && allow_autostart
                     && init_client.endpoint().is_local()
+                    && let Ok(msg) = api::start_local_agent(init_client.endpoint())
                 {
-                    if let Ok(msg) = api::start_local_agent(init_client.endpoint()) {
-                        init_shared.set_banner(true, msg);
-                        for _ in 0..20 {
-                            std::thread::sleep(Duration::from_millis(300));
-                            init_shared.refresh(&init_client);
-                            if init_shared.snapshot().connected {
-                                init_shared.clear_banner();
-                                init_shared.wake.notify();
-                                break;
-                            }
+                    init_shared.set_banner(true, msg);
+                    for _ in 0..20 {
+                        std::thread::sleep(Duration::from_millis(300));
+                        init_shared.refresh(&init_client);
+                        if init_shared.snapshot().connected {
+                            init_shared.clear_banner();
+                            init_shared.wake.notify();
+                            break;
                         }
                     }
                 }
@@ -1177,6 +1176,7 @@ impl ScourApp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn nav_button(
         &self,
         id: &'static str,
